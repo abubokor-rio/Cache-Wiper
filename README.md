@@ -1,39 +1,53 @@
-Cache-Wiper
+<div align="center">
 
-Cache-Wiper is a lightweight, root-based Android utility designed to clean cache files and help free up unnecessary storage.
+# 🧹 CacheSweep
 
-Built with simplicity and efficiency in mind, Cache-Wiper aims to provide a straightforward cache-cleaning experience on rooted Android devices.
+**A small, fast cache cleaner for rooted Android devices**
 
-Features
+![Android](https://img.shields.io/badge/Android-7.0%2B-3DDC84?logo=android&logoColor=white)
+![Kotlin](https://img.shields.io/badge/Kotlin-1.9-7F52FF?logo=kotlin&logoColor=white)
+![Root](https://img.shields.io/badge/Root-required-E11D48)
 
-- Root-based cache management
-- Simple and lightweight interface
-- Designed for rooted Android devices
-- Architecture-independent support
+[**Download the latest APK**](https://github.com/abubokor-rio/Cache-Wiper/releases/latest)
 
-Requirements
+</div>
 
-- Android 7.0 (Nougat) or later
-- Root access
+## ✨ Features
 
-Compatibility
+- **One-tap Cache Clean**, followed by an automatic re-scan
+- **ART/Dalvik cache** cleaning as a separate option
+- **FSTRIM** to trim unused storage blocks
+- **Total cleaned** counter for cache
+- Reboot button with confirmation
+- Light and dark themes
+- No ads, no internet permission
 
-- Minimum Android Version: Android 7.0 (API 24)
-- Supported Architectures: ARM, ARM64, x86, and x86_64
-- Root Solutions: Magisk and compatible root managers
+## 🗑️ What Cache Clean deletes
 
-Project Status
+| Item | Location |
+|---|---|
+| Internal app cache | `/data/data/*/cache`, `/data/user_de/0/*/cache` |
+| External app cache | `/data/media/0/Android/data/*/cache` |
+| Temporary files | `/data/local/tmp` |
+| System logs | `/data/log`, `/data/logger` |
+| Crash reports | `/data/system/dropbox`, `/data/tombstones`, `/data/anr` |
+| Gallery thumbnails | `/data/media/0/DCIM/.thumbnails` |
+| Usage stats | `/data/system/usagestats` |
+| Cache partition | `/cache` |
 
-🚧 Work in Progress
+## ⚠️ Read before using
 
-Cache-Wiper is currently under development. Features and implementation may change as development progresses.
+- **Cleaning starts immediately, without confirmation**
+- Cache Clean erases app usage history. It can also remove a pending system update or other files stored in `/cache`.
+- Reboot right after cleaning the ART/Dalvik cache. The next boot may be slow.
+- Use at your own risk, and back up important data first.
 
-Disclaimer
+## 📲 Installation
 
-This project is provided as-is, without any guarantee of functionality or data safety.
+1. Root your device (for example, with Magisk).
+2. Download the APK from [Releases](https://github.com/abubokor-rio/Cache-Wiper/releases) and install it.
+3. Open CacheSweep, tap **Scan** and grant root access.
 
-Use at your own risk. Always ensure important data is backed up before performing system-level operations.
+## 🙏 Acknowledgement
 
-License
-
-See the "LICENSE" (LICENSE) file for licensing information.
+Inspired by the functionality of Easy Cache Wiper. CacheSweep is an independent project and is not affiliated with it.
