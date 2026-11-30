@@ -9,6 +9,9 @@ import android.graphics.RectF
 import android.view.View
 import android.os.Bundle
 import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.PixelFormat
+import android.graphics.drawable.Drawable
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
@@ -39,6 +42,28 @@ class RingView(context: Context, private val track: Int, private val color: Int)
     }
 }
 
+/** Power symbol drawn in code, so it does not depend on device fonts. */
+class PowerIcon(color: Int) : Drawable() {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.color = color; style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND
+    }
+
+    override fun draw(canvas: Canvas) {
+        val size = bounds.width().toFloat()
+        val center = bounds.exactCenterX()
+        val middle = bounds.exactCenterY()
+        val r = size * 0.23f
+        paint.strokeWidth = size * 0.065f
+        canvas.drawArc(RectF(center - r, middle - r, center + r, middle + r), -55f, 290f, false, paint)
+        canvas.drawLine(center, middle - r * 1.25f, center, middle - r * 0.15f, paint)
+    }
+
+    override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+    override fun setColorFilter(filter: ColorFilter?) { paint.colorFilter = filter }
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity() = PixelFormat.TRANSLUCENT
+}
+
 class MainActivity : Activity() {
     private val cacheTargets = listOf(
         Target("Internal app cache", listOf("/data/data/*/cache", "/data/user_de/0/*/cache")),
@@ -62,26 +87,31 @@ class MainActivity : Activity() {
     private lateinit var artSize: TextView
 
     private fun pick(night: String, day: String) = Color.parseColor(if (dark) night else day)
-    private val bg get() = pick("#0B111C", "#F1F5F9")
-    private val card get() = pick("#161F30", "#FFFFFF")
-    private val fg get() = pick("#FFFFFF", "#0F172A")
-    private val accent get() = pick("#2DD4BF", "#0F766E")
-    private val muted get() = pick("#94A3B8", "#526077")
+    private val bg get() = pick("#0C0A1D", "#F5F3FF")
+    private val card get() = pick("#1B1735", "#FFFFFF")
+    private val fg get() = pick("#F5F3FF", "#1E1B4B")
+    private val accent get() = pick("#22D3EE", "#7C3AED")
+    private val muted get() = pick("#A5A1C8", "#625D84")
     private val warn get() = pick("#FB7185", "#BE123C")
-    private val violet get() = pick("#A5B4FC", "#4338CA")
-    private val onButton get() = pick("#0B111C", "#FFFFFF")
+    private val violet get() = pick("#C4B5FD", "#4F46E5")
+    private val onButton get() = pick("#0C0A1D", "#FFFFFF")
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-    private fun rounded(color: Int, radius: Int = 18) = GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat() }
+    private fun rounded(color: Int, radius: Int = 18) = GradientDrawable().apply {
+        setColor(color); cornerRadius = dp(radius).toFloat(); setStroke(dp(1), pick("#332C5E", "#DDD6FE"))
+    }
     private fun spaced(top: Int = 10) = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(top) }
     private fun label(value: String, sp: Float, color: Int) = TextView(this).apply { text = value; textSize = sp; setTextColor(color) }
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+    private fun blend(a: Int, b: Int) = Color.rgb(
+        (Color.red(a) + Color.red(b)) / 2, (Color.green(a) + Color.green(b)) / 2, (Color.blue(a) + Color.blue(b)) / 2)
 
     private fun button(parent: LinearLayout, name: String, color: Int, action: () -> Unit) {
         val b = Button(this).apply {
             text = name; isAllCaps = false; textSize = 14f; setTextColor(onButton); typeface = Typeface.DEFAULT_BOLD
             background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(color, Color.argb(255, Color.red(color) * 3 / 4, Color.green(color), Color.blue(color)))
+                intArrayOf(color, blend(color, pick("#818CF8", "#2563EB")))
             ).apply { cornerRadius = dp(20).toFloat() }
             stateListAnimator = null; setOnClickListener { action() }
         }
@@ -109,7 +139,7 @@ class MainActivity : Activity() {
         window.decorView.systemUiVisibility = if (dark) 0 else
             View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         window.statusBarColor = bg
-        window.navigationBarColor = if (!dark && android.os.Build.VERSION.SDK_INT < 26) Color.BLACK else bg
+        window.navigationBarColor = if (!dark && android.os.Build.VERSION.SDK_INT < 26) Color.BLACK else pick("#17112E", "#E0F2FE")
         val root = column().apply { setPadding(dp(18), dp(12), dp(18), dp(18)) }
         val header = FrameLayout(this)
         val toggle = Button(this).apply {
@@ -124,8 +154,7 @@ class MainActivity : Activity() {
             FrameLayout.LayoutParams(-1, dp(38)))
         header.addView(toggle, FrameLayout.LayoutParams(dp(38), dp(38), Gravity.START))
         val reboot = Button(this).apply {
-            text = "\u23FB"; textSize = 18f; setTextColor(warn)
-            if (android.os.Build.VERSION.SDK_INT < 28) { text = "\u21BB" }
+            text = ""; foreground = PowerIcon(warn)
             contentDescription = "Reboot phone"
             background = rounded(card, 19); stateListAnimator = null
             minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0; setPadding(0, 0, 0, 0)
@@ -136,7 +165,7 @@ class MainActivity : Activity() {
         root.addView(header)
 
         val meter = FrameLayout(this)
-        ring = RingView(this, pick("#161F30", "#CBD5E1"), accent)
+        ring = RingView(this, pick("#2A2256", "#DDD6FE"), accent)
         meter.addView(ring, FrameLayout.LayoutParams(-1, -1))
         val inner = column().apply { gravity = Gravity.CENTER }
         total = label("--", 28f, fg).apply { gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD }
@@ -161,7 +190,8 @@ class MainActivity : Activity() {
             val ok = listOf("/data", "/cache").map { su("fstrim -v $it").first }.any { it }
             ({ status.text = if (ok) "Trim completed" else "Trim failed" })
         } }
-        setContentView(ScrollView(this).apply { setBackgroundColor(bg); fitsSystemWindows = true; addView(root) })
+        setContentView(ScrollView(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(bg, pick("#17112E", "#E0F2FE"))); fitsSystemWindows = true; addView(root) })
     }
 
     private val scanColor get() = pick("#60A5FA", "#1D4ED8")
