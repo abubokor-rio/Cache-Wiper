@@ -13,6 +13,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.widget.*
+import java.util.concurrent.CountDownLatch
 
 data class Target(val name: String, val paths: List<String>)
 
@@ -76,8 +77,12 @@ class MainActivity : Activity() {
     private fun button(parent: LinearLayout, name: String, color: Int, action: () -> Unit) {
         val b = Button(this).apply {
             text = name; isAllCaps = false; textSize = 14f; setTextColor(onButton); typeface = Typeface.DEFAULT_BOLD
-            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(color, Color.argb(255, Color.red(color) * 3 / 4, Color.green(color), Color.blue(color))).apply { cornerRadius = dp(20).toFloat() }
-            stateListAnimator = null; setOnClickListener { action() }
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(color, Color.argb(255, Color.red(color) * 3 / 4, Color.green(color), Color.blue(color)))
+            ).apply { cornerRadius = dp(20).toFloat() }
+            stateListAnimator = null
+            setOnClickListener { action() }
         }
         b.minHeight = 0; b.minimumHeight = 0; b.setPadding(0, 0, 0, 0)
         buttons.add(b)
@@ -101,45 +106,71 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     private fun buildUi() {
         buttons.clear()
-        window.decorView.systemUiVisibility = if (dark) 0 else View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        window.decorView.systemUiVisibility = if (dark) 0 else
+            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         window.statusBarColor = bg
         window.navigationBarColor = if (!dark && android.os.Build.VERSION.SDK_INT < 26) Color.BLACK else bg
 
         val root = column().apply { setPadding(dp(18), dp(12), dp(18), dp(18)) }
         val header = FrameLayout(this)
 
+        // Theme toggle remains in its original position.
         val toggle = Button(this).apply {
-            text = if (dark) "\u2600" else "\u263E"; textSize = 18f; setTextColor(fg)
+            text = if (dark) "\u2600" else "\u263E"
+            textSize = 18f; setTextColor(fg)
             contentDescription = "Switch light or dark mode"
             background = rounded(card, 19); stateListAnimator = null
-            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0; setPadding(0, 0, 0, 0)
+            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+            setPadding(0, 0, 0, 0)
             setOnClickListener { toggleTheme() }
         }
         buttons.add(toggle)
 
         val reboot = Button(this).apply {
-            text = "\u21BB"; textSize = 23f; setTextColor(warn)
+            text = "\u21BB"
+            textSize = 23f; setTextColor(warn)
             contentDescription = "Reboot device"
             background = rounded(card, 19); stateListAnimator = null
-            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0; setPadding(0, 0, 0, 0)
+            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0
+            setPadding(0, 0, 0, 0)
             setOnClickListener { confirmReboot() }
         }
         buttons.add(reboot)
 
-        header.addView(label("CacheSweep", 22f, fg).apply { typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER }, FrameLayout.LayoutParams(-1, dp(38)))
+        header.addView(
+            label("CacheSweep", 22f, fg).apply {
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+            },
+            FrameLayout.LayoutParams(-1, dp(38))
+        )
         header.addView(toggle, FrameLayout.LayoutParams(dp(38), dp(38), Gravity.START))
-        header.addView(reboot, FrameLayout.LayoutParams(dp(38), dp(38), Gravity.START).apply { marginStart = dp(44) })
+        header.addView(
+            reboot,
+            FrameLayout.LayoutParams(dp(38), dp(38), Gravity.START).apply { marginStart = dp(44) }
+        )
         root.addView(header)
 
         val meter = FrameLayout(this)
         ring = RingView(this, pick("#161F30", "#CBD5E1"), accent)
         meter.addView(ring, FrameLayout.LayoutParams(-1, -1))
+
         val inner = column().apply { gravity = Gravity.CENTER }
-        total = label("--", 28f, fg).apply { gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD }
+        total = label("--", 28f, fg).apply {
+            gravity = Gravity.CENTER
+            typeface = Typeface.DEFAULT_BOLD
+        }
         inner.addView(total)
         inner.addView(label("cache found", 12f, muted).apply { gravity = Gravity.CENTER })
         meter.addView(inner, FrameLayout.LayoutParams(-1, -1))
-        root.addView(meter, LinearLayout.LayoutParams(dp(150), dp(150)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(14) })
+
+        root.addView(
+            meter,
+            LinearLayout.LayoutParams(dp(150), dp(150)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(14)
+            }
+        )
 
         status = label("Root access required", 14f, muted).apply { gravity = Gravity.CENTER }
         root.addView(status, spaced())
@@ -161,7 +192,11 @@ class MainActivity : Activity() {
             }
         }
 
-        setContentView(ScrollView(this).apply { setBackgroundColor(bg); fitsSystemWindows = true; addView(root) })
+        setContentView(ScrollView(this).apply {
+            setBackgroundColor(bg)
+            fitsSystemWindows = true
+            addView(root)
+        })
     }
 
     private fun toggleTheme() {
@@ -184,7 +219,8 @@ class MainActivity : Activity() {
                     } else {
                         val result = su("reboot")
                         val update: () -> Unit = {
-                            status.text = if (result.first) "Reboot command sent" else "Reboot failed: ${result.second}"
+                            status.text = if (result.first) "Reboot command sent"
+                            else "Reboot failed: ${result.second}"
                         }
                         update
                     }
@@ -195,7 +231,9 @@ class MainActivity : Activity() {
 
     /** Global mount namespace, so other apps' folders are visible. */
     private val suArgs: List<String> by lazy {
-        if (run(listOf("su", "-mm"), "id").second.contains("uid=0")) listOf("su", "-mm") else listOf("su")
+        if (run(listOf("su", "-mm"), "id").second.contains("uid=0"))
+            listOf("su", "-mm")
+        else listOf("su")
     }
 
     private fun su(command: String) = run(suArgs, command)
@@ -215,12 +253,14 @@ class MainActivity : Activity() {
         status.text = message
         buttons.forEach { it.isEnabled = false }
         ring.busy = true
+
         Thread {
             val update: () -> Unit = try {
                 work()
             } catch (e: Exception) {
                 { status.text = "Operation failed: ${e.message}" }
             }
+
             runOnUiThread {
                 ring.busy = false
                 update()
@@ -230,10 +270,12 @@ class MainActivity : Activity() {
     }
 
     private fun size(t: Target) =
-        su("du -csk ${t.paths.joinToString(" ")} 2>/dev/null | tail -n1").second.split(Regex("\\s+")).first().toLongOrNull() ?: 0L
+        su("du -csk ${t.paths.joinToString(" ")} 2>/dev/null | tail -n1")
+            .second.split(Regex("\\s+")).first().toLongOrNull() ?: 0L
 
     private fun hasRoot() = su("id").second.contains("uid=0")
 
+    /** Measures all cache targets and ART cache. */
     private fun measure(message: String): () -> Unit {
         val cacheKb = cacheTargets.sumOf { size(it) }
         val artKb = size(art)
@@ -266,15 +308,25 @@ class MainActivity : Activity() {
             }
 
             val before = chosen.sumOf { size(it) }
-            val failed = chosen.filter { t -> !t.paths.map { su("rm -rf $it/*").first }.all { it } }
-
-            runOnUiThread {
-                status.text = "Clean complete — Scanning again..."
+            val failed = chosen.filter { t ->
+                !t.paths.map { su("rm -rf $it/*").first }.all { it }
             }
 
-            val freed = maxOf(0L, before - chosen.sumOf { size(it) })
-            val message = if (failed.isEmpty()) "Done! Freed ${format(freed)}"
-                else "Freed ${format(freed)}. Some failed: " + failed.joinToString { it.name }
+            // Ensure the scanning status is displayed before scanning starts.
+            val shown = CountDownLatch(1)
+            runOnUiThread {
+                status.text = "Clean complete — Scanning again..."
+                shown.countDown()
+            }
+            shown.await()
+            Thread.sleep(350)
+
+            val after = chosen.sumOf { size(it) }
+            val freed = maxOf(0L, before - after)
+            val message = if (failed.isEmpty())
+                "Done! Freed ${format(freed)}"
+            else
+                "Freed ${format(freed)}. Some failed: " + failed.joinToString { it.name }
 
             val update = measure(message)
 
