@@ -11,73 +11,86 @@ import android.view.Gravity
 import android.widget.*
 
 /** Paths are fixed constants; user input never reaches the root shell. */
-data class Target(val name: String, val path: String, val safe: Boolean = true)
+data class Target(val name: String, val paths: List<String>)
 
 class MainActivity : Activity() {
-    private val targets = listOf(
-        Target("Internal app cache", "/data/data/*/cache /data/user_de/0/*/cache"),
-        Target("External app cache", "/data/media/0/Android/data/*/cache"),
-        Target("Temporary files", "/data/local/tmp", false),
-        Target("Log", "/data/log"),
-        Target("Logger", "/data/logger"),
-        Target("Dropbox reports", "/data/system/dropbox"),
-        Target("Tombstones", "/data/tombstones"),
-        Target("ANR traces", "/data/anr"),
-        Target("Usage stats (erases history)", "/data/system/usagestats", false),
-        Target("Gallery thumbnails", "/data/media/0/DCIM/.thumbnails"),
-        Target("LOST.DIR (recovered files)", "/data/media/0/LOST.DIR", false),
-        Target("Partition cache (risky)", "/cache", false),
-        Target("ART/Dalvik cache (risky, reboot after)", "/data/dalvik-cache", false)
+    private val cacheTargets = listOf(
+        Target("Internal app cache", listOf("/data/data/*/cache", "/data/user_de/0/*/cache")),
+        Target("External app cache", listOf("/data/media/0/Android/data/*/cache")),
+        Target("Temporary files", listOf("/data/local/tmp")),
+        Target("System logs", listOf("/data/log", "/data/logger")),
+        Target("Dropbox reports", listOf("/data/system/dropbox")),
+        Target("Tombstones", listOf("/data/tombstones")),
+        Target("ANR traces", listOf("/data/anr")),
+        Target("Gallery thumbnails", listOf("/data/media/0/DCIM/.thumbnails"))
     )
-    private val boxes = mutableListOf<CheckBox>()
+    private val art = Target("ART/Dalvik cache", listOf("/data/dalvik-cache"))
+
     private val buttons = mutableListOf<Button>()
     private lateinit var status: TextView
-
-    private val accent = Color.parseColor("#2DD4BF")
-    private val card = Color.parseColor("#1A2332")
     private lateinit var total: TextView
+    private lateinit var details: LinearLayout
+    private lateinit var artSize: TextView
+
+    private val bg = Color.parseColor("#0B111C")
+    private val card = Color.parseColor("#161F30")
+    private val accent = Color.parseColor("#2DD4BF")
+    private val muted = Color.parseColor("#94A3B8")
+    private val warn = Color.parseColor("#FB7185")
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-    private fun rounded(color: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(18).toFloat() }
-    private fun spaced() = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) }
-    private fun label(value: String, size: Float, color: Int) = TextView(this).apply {
-        text = value; textSize = size; setTextColor(color); gravity = Gravity.CENTER
+    private fun rounded(color: Int, radius: Int = 22) = GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat() }
+    private fun spaced(top: Int = 14) = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(top) }
+    private fun label(value: String, sp: Float, color: Int) = TextView(this).apply { text = value; textSize = sp; setTextColor(color) }
+    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+    private fun button(parent: LinearLayout, name: String, color: Int, action: () -> Unit) {
+        val b = Button(this).apply {
+            text = name; isAllCaps = false; textSize = 16f; setTextColor(bg); typeface = Typeface.DEFAULT_BOLD
+            background = rounded(color, 14); stateListAnimator = null; setOnClickListener { action() }
+        }
+        buttons.add(b); parent.addView(b, spaced())
+    }
+
+    private fun section(root: LinearLayout, title: String, info: String) = column().also { c ->
+        c.background = rounded(card); c.setPadding(dp(18), dp(18), dp(18), dp(18))
+        c.addView(label(title, 18f, Color.WHITE).apply { typeface = Typeface.DEFAULT_BOLD })
+        c.addView(label(info, 13f, muted), spaced(4))
+        root.addView(c, spaced())
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         actionBar?.hide()
-        val bg = Color.parseColor("#0B111C")
         window.statusBarColor = bg
         window.navigationBarColor = bg
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(20), dp(20), dp(20)) }
-        val hero = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; background = rounded(card); setPadding(dp(16), dp(28), dp(16), dp(28))
+        val root = column().apply { setPadding(dp(20), dp(20), dp(20), dp(20)) }
+        root.addView(label("CacheSweep", 26f, Color.WHITE).apply { typeface = Typeface.DEFAULT_BOLD })
+
+        val circle = column().apply {
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(card); setStroke(dp(8), accent) }
         }
-        hero.addView(label("CacheSweep", 16f, Color.LTGRAY))
-        total = label("--", 44f, accent).apply { typeface = Typeface.DEFAULT_BOLD }
-        hero.addView(total)
-        status = label("Tap Scan (root required)", 14f, Color.LTGRAY)
-        hero.addView(status)
-        root.addView(hero)
-        targets.forEach { t ->
-            val box = CheckBox(this).apply {
-                text = t.name; isChecked = t.safe; textSize = 15f; setTextColor(Color.WHITE)
-                buttonTintList = ColorStateList.valueOf(accent)
-                background = rounded(card); setPadding(dp(10), dp(14), dp(10), dp(14))
-            }
-            boxes.add(box); root.addView(box, spaced())
-        }
-        fun button(name: String, color: Int, action: () -> Unit) {
-            val b = Button(this).apply {
-                text = name; isAllCaps = false; textSize = 16f; setTextColor(bg)
-                background = rounded(color); setOnClickListener { action() }
-            }
-            buttons.add(b); root.addView(b, spaced())
-        }
-        button("Scan", accent) { scan() }
-        button("Clean selected", Color.parseColor("#FBBF24")) { confirmClean() }
-        button("FSTRIM", Color.LTGRAY) { task("Trimming...") {
+        total = label("--", 34f, Color.WHITE).apply { gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD }
+        circle.addView(total)
+        circle.addView(label("cache found", 13f, muted).apply { gravity = Gravity.CENTER })
+        root.addView(circle, LinearLayout.LayoutParams(dp(200), dp(200)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(20) })
+        status = label("Root access required", 14f, muted).apply { gravity = Gravity.CENTER }
+        root.addView(status, spaced())
+        button(root, "Scan", accent) { scan() }
+
+        val cache = section(root, "Cache Clean", "App cache, logs, crash reports and thumbnails")
+        details = column()
+        cache.addView(details)
+        button(cache, "Clean cache", accent) { confirm("Clean cache?", "App cache, temp files, logs, crash reports and thumbnails will be deleted.", cacheTargets) }
+
+        val dalvik = section(root, art.name, "Risky: apps may open slowly. Reboot after cleaning.")
+        artSize = label("", 15f, Color.WHITE)
+        dalvik.addView(artSize, spaced(8))
+        button(dalvik, "Clean ART/Dalvik", warn) { confirm("Clean ART/Dalvik cache?", "Back up first. Reboot right after; the next boot may be slow.", listOf(art)) }
+
+        val trim = section(root, "FSTRIM", "Trims unused storage blocks")
+        button(trim, "Run FSTRIM", Color.parseColor("#A5B4FC")) { task("Trimming...") {
             val ok = listOf("/data", "/cache").map { su("fstrim -v $it").first }.any { it }
             ({ status.text = if (ok) "Trim completed" else "Trim failed" })
         } }
@@ -109,26 +122,33 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    private fun size(t: Target) =
+        su("du -csk ${t.paths.joinToString(" ")} 2>/dev/null | tail -n1").second.split(Regex("\\s+")).first().toLongOrNull() ?: 0L
+
     private fun scan() = task("Scanning...") {
         if (!su("id").second.contains("uid=0")) return@task ({ status.text = "Root access not available" })
-        val sizes = targets.map { t ->
-            su("du -csk ${t.path} 2>/dev/null | tail -n1").second.split(Regex("\\s+")).first().toLongOrNull() ?: 0L
-        }
+        val sizes = cacheTargets.map { size(it) }
+        val artKb = size(art)
         ({
-            sizes.forEachIndexed { i, kb -> boxes[i].text = "${targets[i].name}  •  ${format(kb)}" }
+            details.removeAllViews()
+            cacheTargets.forEachIndexed { i, t ->
+                val row = LinearLayout(this)
+                row.addView(label(t.name, 14f, muted), LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(label(format(sizes[i]), 14f, Color.WHITE))
+                details.addView(row, spaced(10))
+            }
             total.text = format(sizes.sum())
-            status.text = "Found in all listed items"
+            artSize.text = "Size: ${format(artKb)}"
+            status.text = "Scan complete"
         })
     }
 
-    private fun confirmClean() {
-        val chosen = targets.filterIndexed { i, _ -> boxes[i].isChecked }
-        if (chosen.isEmpty()) { status.text = "Nothing selected"; return }
+    private fun confirm(title: String, message: String, chosen: List<Target>) {
         AlertDialog.Builder(this)
-            .setTitle("Delete permanently?")
-            .setMessage(chosen.joinToString("\n") { "• ${it.name}" })
+            .setTitle(title)
+            .setMessage(message)
             .setPositiveButton("Delete") { _, _ -> task("Cleaning...") {
-                val failed = chosen.filter { t -> !t.path.split(" ").all { su("rm -rf $it/*").first } }
+                val failed = chosen.filter { t -> !t.paths.map { su("rm -rf $it/*").first }.all { it } }
                 ({ status.text = if (failed.isEmpty()) "Done. Scan again to verify."
                     else "Failed: " + failed.joinToString { it.name } })
             } }
