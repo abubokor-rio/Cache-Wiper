@@ -12,6 +12,12 @@
 
 </div>
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/abubokor-rio/Cache-Wiper/main/screenshots/Lite.jpg" width="32%">
+    <img src="https://raw.githubusercontent.com/abubokor-rio/Cache-Wiper/main/screenshots/Dark.jpg" width="32%">
+    <img src="https://raw.githubusercontent.com/abubokor-rio/Cache-Wiper/main/screenshots/Custom.jpg" width="32%">
+</p>
+
 ## ✨ Features
 
 - **One-tap Cache Clean**, followed by an automatic re-scan
@@ -54,12 +60,6 @@ Wildcards and a set of sensitive locations (such as `/system`, `/data/data`, the
 - Cache Clean erases app usage history. It can also remove a pending system update or other files stored in `/cache`.
 - Reboot right after cleaning the ART/Dalvik cache. The next boot may be slow.
 - Use at your own risk, and back up important data first.
-
-## 📲 Installation
-
-1. Root your device (for example, with Magisk).
-2. Download the APK from [Releases](https://github.com/abubokor-rio/Cache-Wiper/releases) and install it.
-3. Open CacheSweep, tap **Scan** and grant root access.
 
 ## 🙏 Acknowledgement
 
