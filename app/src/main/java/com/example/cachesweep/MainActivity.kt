@@ -83,6 +83,7 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var total: TextView
     private lateinit var ring: RingView
+    private lateinit var lifetime: TextView
     private var dark = true
     private lateinit var artSize: TextView
 
@@ -178,6 +179,15 @@ class MainActivity : Activity() {
         button(root, "Scan", accent) { scan() }
 
         val cache = section(root, "Cache Clean", "App cache, logs, reports and other junk")
+        val stat = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = rounded(pick("#262047", "#F5F3FF"), 12); setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+        stat.addView(label("Total cleaned", 12f, muted), LinearLayout.LayoutParams(0, -2, 1f))
+        lifetime = label("", 15f, accent).apply { typeface = Typeface.DEFAULT_BOLD }
+        stat.addView(lifetime)
+        cache.addView(stat, spaced(8))
+        showLifetime()
         button(cache, "Clean cache", accent) { clean(cacheTargets) }
 
         val dalvik = section(root, art.name, "Reboot after cleaning. Next boot may be slow.")
@@ -208,6 +218,10 @@ class MainActivity : Activity() {
             .setNegativeButton("Cancel", null)
             .show()
     }
+
+    private fun lifetimeKb() = getPreferences(MODE_PRIVATE).getLong("cacheFreedKb", 0L)
+
+    private fun showLifetime() { lifetime.text = format(lifetimeKb()) }
 
     private fun toggleTheme() {
         val old = listOf(total, status, artSize).map { it.text }
@@ -268,9 +282,12 @@ class MainActivity : Activity() {
     private fun clean(chosen: List<Target>) = task("Cleaning...", cleanColor) {
         if (!hasRoot()) return@task ({ status.text = "Root access not available" })
         val before = chosen.sumOf { size(it) }
-        val failed = chosen.filter { t -> !t.paths.map { su("rm -rf $it/*").first }.all { it } }
+        val failed = chosen.filter { t -> !t.paths.map { su("rm -rf $it/* $it/.[!.]* $it/..?*").first }.all { it } }
         val freed = maxOf(0L, before - chosen.sumOf { size(it) })
-        runOnUiThread { status.text = "Re-scanning..."; ring.busyColor = scanColor }
+        if (chosen == cacheTargets) {
+            getPreferences(MODE_PRIVATE).edit().putLong("cacheFreedKb", lifetimeKb() + freed).apply()
+        }
+        runOnUiThread { showLifetime(); status.text = "Re-scanning..."; ring.busyColor = scanColor }
         measure(if (failed.isEmpty()) "Done! Freed ${format(freed)}"
             else "Freed ${format(freed)}. Some failed: " + failed.joinToString { it.name })
     }
