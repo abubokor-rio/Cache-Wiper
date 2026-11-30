@@ -122,6 +122,7 @@ class MainActivity : Activity() {
     private lateinit var caption: TextView
     private lateinit var customList: LinearLayout
     private var foundText = "--"
+    private var baseKb: Long? = null
     private var customSizes = listOf<Pair<String, Long>>()
     private val showFound = Runnable { total.text = foundText; caption.text = "cache found" }
     private var dark = true
@@ -148,11 +149,11 @@ class MainActivity : Activity() {
     private fun blend(a: Int, b: Int) = Color.rgb(
         (Color.red(a) + Color.red(b)) / 2, (Color.green(a) + Color.green(b)) / 2, (Color.blue(a) + Color.blue(b)) / 2)
 
-    private fun button(parent: LinearLayout, name: String, color: Int, action: () -> Unit) {
+    private fun button(parent: LinearLayout, name: String, color: Int, end: Int? = null, action: () -> Unit) {
         val b = Button(this).apply {
             text = name; isAllCaps = false; textSize = 14f; setTextColor(onButton); typeface = Typeface.DEFAULT_BOLD
             background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(color, blend(color, pick("#818CF8", "#2563EB")))
+                intArrayOf(color, end ?: blend(color, pick("#818CF8", "#2563EB")))
             ).apply { cornerRadius = dp(20).toFloat() }
             stateListAnimator = null; setOnClickListener { action() }
         }
@@ -218,9 +219,12 @@ class MainActivity : Activity() {
         root.addView(meter, LinearLayout.LayoutParams(dp(150), dp(150)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(14) })
         status = label("Root access required", 14f, muted).apply { gravity = Gravity.CENTER }
         root.addView(status, spaced())
-        button(root, "Scan", accent) { scan() }
+        button(root, "Scan", pick("#34D399", "#059669"), pick("#10B981", "#047857")) { scan() }
 
         val cache = section(root, "Cache Clean", "App cache, logs, reports and other junk")
+        customList = column()
+        cache.addView(customList)
+        showCustomSizes()
         button(cache, "Clean cache", accent) { clean(cacheTargets) }
 
         val dalvik = section(root, art.name, "Reboot after cleaning. Next boot may be slow.")
@@ -236,9 +240,6 @@ class MainActivity : Activity() {
         val custom = section(root, "Custom Paths  \u203A", "Tap to add or edit your own paths")
         custom.isClickable = true
         custom.setOnClickListener { editPaths() }
-        customList = column()
-        custom.addView(customList)
-        showCustomSizes()
         setContentView(ScrollView(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 intArrayOf(bg, pick("#17112E", "#E0F2FE"))); fitsSystemWindows = true; addView(root) })
     }
@@ -271,14 +272,36 @@ class MainActivity : Activity() {
         getPreferences(MODE_PRIVATE).edit().putString("customPaths", array.toString()).apply()
     }
 
+    /** After a scan: every saved path with its size and a tick to include it. */
     private fun showCustomSizes() {
         customList.removeAllViews()
+        if (customSizes.isEmpty()) return
+        val saved = loadPaths()
+        customList.addView(label("Custom paths", 13f, muted), spaced(8))
         customSizes.forEach { (path, kb) ->
-            val row = LinearLayout(this)
-            row.addView(label(path, 12f, muted), LinearLayout.LayoutParams(0, -2, 1f))
-            row.addView(label(format(kb), 12f, fg).apply { setPadding(dp(8), 0, 0, 0) })
-            customList.addView(row, spaced(6))
+            val item = saved.firstOrNull { it.path == path } ?: return@forEach
+            val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+            val box = CheckBox(this).apply {
+                text = path; textSize = 12f; setTextColor(fg); isChecked = item.enabled
+                buttonTintList = ColorStateList.valueOf(accent)
+                setOnCheckedChangeListener { _, on ->
+                    savePaths(loadPaths().map { if (it.path == path) it.copy(enabled = on) else it })
+                    updateTotal()
+                }
+            }
+            row.addView(box, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(label(if (kb < 0) "Blocked" else format(kb), 12f, fg).apply { setPadding(dp(8), 0, 0, 0) })
+            customList.addView(row, spaced(4))
         }
+    }
+
+    /** Cache found = built-in cache plus the ticked custom paths. */
+    private fun updateTotal() {
+        val base = baseKb ?: return
+        val ticked = loadPaths().filter { it.enabled }.map { it.path }.toSet()
+        foundText = format(base + customSizes.filter { it.first in ticked }.sumOf { maxOf(0L, it.second) })
+        total.removeCallbacks(showFound)
+        showFound.run()
     }
 
     private fun editPaths() {
@@ -332,9 +355,7 @@ class MainActivity : Activity() {
         dialog.setOnDismissListener {
             savePaths(entries.filter { PathGuard.check(it.second.text.toString()) != null }
                 .map { CustomPath(it.second.text.toString().trim(), it.first.isChecked) })
-            customSizes = emptyList()
-            showCustomSizes()
-            status.text = "Paths saved. Tap Scan."
+            scan()
         }
         dialog.setContentView(ScrollView(this).apply { setBackgroundColor(bg); fitsSystemWindows = true; addView(page) })
         dialog.show()
@@ -371,9 +392,13 @@ class MainActivity : Activity() {
         buttons.forEach { it.isEnabled = false }
         ring.busyColor = color
         ring.busy = true
+        for (i in 0 until customList.childCount) {
+            val row = customList.getChildAt(i) as? LinearLayout ?: continue
+            row.getChildAt(0).isEnabled = false
+        }
         Thread {
             val update = work()
-            runOnUiThread { ring.busy = false; update(); buttons.forEach { it.isEnabled = true } }
+            runOnUiThread { ring.busy = false; update(); showCustomSizes(); buttons.forEach { it.isEnabled = true } }
         }.start()
     }
 
@@ -383,12 +408,15 @@ class MainActivity : Activity() {
     private fun hasRoot() = su("id").second.contains("uid=0")
 
     /** Enabled custom paths, re-checked after resolving links on the device. */
-    private fun activeCustom(): List<Pair<String, String>> = loadPaths().filter { it.enabled }.mapNotNull { item ->
-        val safe = PathGuard.check(item.path) ?: return@mapNotNull null
-        val real = su("readlink -f ${PathGuard.quote(safe)}").second
-        val target = if (real.isEmpty()) safe else PathGuard.check(real) ?: return@mapNotNull null
-        item.path to target
-    }.distinctBy { it.second }
+    private fun activeCustom(): List<Pair<String, String>> = loadPaths().filter { it.enabled }
+        .mapNotNull { item -> resolve(item.path)?.let { item.path to it } }.distinctBy { it.second }
+
+    /** Real location of a custom path, or null if it points somewhere unsafe. */
+    private fun resolve(path: String): String? {
+        val safe = PathGuard.check(path) ?: return null
+        val real = su("readlink -f ${PathGuard.quote(safe)} 2>/dev/null").second
+        return if (real.isEmpty()) safe else PathGuard.check(real)
+    }
 
     private fun customSize(path: String) =
         su("du -sk ${PathGuard.quote(path)} 2>/dev/null | tail -n1").second.split(Regex("\\s+")).first().toLongOrNull() ?: 0L
@@ -400,10 +428,13 @@ class MainActivity : Activity() {
 
     /** Measures sizes (background thread) and returns the UI update. */
     private fun measure(message: String, showTotal: Boolean = false): () -> Unit {
-        val custom = activeCustom().map { it.first to customSize(it.second) }
-        val cacheKb = cacheTargets.sumOf { size(it) } + custom.sumOf { it.second }
+        val custom = loadPaths().map { item -> item.path to (resolve(item.path)?.let { customSize(it) } ?: -1L) }
+        val base = cacheTargets.sumOf { size(it) }
+        val ticked = loadPaths().filter { it.enabled }.map { it.path }.toSet()
+        val cacheKb = base + custom.filter { it.first in ticked }.sumOf { maxOf(0L, it.second) }
         val artKb = size(art)
         return {
+            baseKb = base
             foundText = format(cacheKb)
             customSizes = custom
             showCustomSizes()
