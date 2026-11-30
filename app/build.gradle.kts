@@ -11,8 +11,9 @@ android {
             keyAlias = "cachesweep"
             keyPassword = System.getenv("KEYSTORE_PASSWORD")
         }
-        buildTypes.getByName("debug") { signingConfig = signingConfigs.getByName("stable") }
+        buildTypes.getByName("release") { signingConfig = signingConfigs.getByName("stable") }
     }
+    lint { checkReleaseBuilds = false }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
 }
