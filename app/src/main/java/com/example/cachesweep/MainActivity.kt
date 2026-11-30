@@ -1,7 +1,11 @@
 package com.example.cachesweep
 
 import android.app.Activity
-import android.animation.ObjectAnimator
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.view.View
 import android.os.Bundle
 import android.graphics.Color
 import android.graphics.Typeface
@@ -11,6 +15,27 @@ import android.widget.*
 
 /** Paths are fixed constants; user input never reaches the root shell. */
 data class Target(val name: String, val paths: List<String>)
+
+/** Meter ring: a smooth arc travels around it while a task is running. */
+class RingView(context: Context, private val track: Int, private val color: Int) : View(context) {
+    var busy = false
+        set(value) { field = value; invalidate() }
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
+    private val box = RectF()
+
+    override fun onDraw(canvas: Canvas) {
+        val stroke = 7 * resources.displayMetrics.density
+        paint.strokeWidth = stroke
+        box.set(stroke, stroke, width - stroke, height - stroke)
+        paint.color = if (busy) track else color
+        canvas.drawOval(box, paint)
+        if (busy) {
+            paint.color = color
+            canvas.drawArc(box, (System.currentTimeMillis() % 1100) * 360f / 1100, 90f, false, paint)
+            postInvalidateOnAnimation()
+        }
+    }
+}
 
 class MainActivity : Activity() {
     private val cacheTargets = listOf(
@@ -30,61 +55,83 @@ class MainActivity : Activity() {
     private val buttons = mutableListOf<Button>()
     private lateinit var status: TextView
     private lateinit var total: TextView
-    private lateinit var pulse: ObjectAnimator
+    private lateinit var ring: RingView
+    private var dark = true
     private lateinit var artSize: TextView
 
-    private val bg = Color.parseColor("#0B111C")
-    private val card = Color.parseColor("#161F30")
-    private val accent = Color.parseColor("#2DD4BF")
-    private val muted = Color.parseColor("#94A3B8")
-    private val warn = Color.parseColor("#FB7185")
+    private fun pick(night: String, day: String) = Color.parseColor(if (dark) night else day)
+    private val bg get() = pick("#0B111C", "#F1F5F9")
+    private val card get() = pick("#161F30", "#FFFFFF")
+    private val fg get() = pick("#FFFFFF", "#0F172A")
+    private val accent get() = pick("#2DD4BF", "#0F766E")
+    private val muted get() = pick("#94A3B8", "#526077")
+    private val warn get() = pick("#FB7185", "#BE123C")
+    private val violet get() = pick("#A5B4FC", "#4338CA")
+    private val onButton get() = pick("#0B111C", "#FFFFFF")
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-    private fun rounded(color: Int, radius: Int = 22) = GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat() }
-    private fun spaced(top: Int = 14) = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(top) }
+    private fun rounded(color: Int, radius: Int = 18) = GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat() }
+    private fun spaced(top: Int = 10) = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(top) }
     private fun label(value: String, sp: Float, color: Int) = TextView(this).apply { text = value; textSize = sp; setTextColor(color) }
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
     private fun button(parent: LinearLayout, name: String, color: Int, action: () -> Unit) {
         val b = Button(this).apply {
-            text = name; isAllCaps = false; textSize = 16f; setTextColor(bg); typeface = Typeface.DEFAULT_BOLD
+            text = name; isAllCaps = false; textSize = 14f; setTextColor(onButton); typeface = Typeface.DEFAULT_BOLD
             background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
                 intArrayOf(color, Color.argb(255, Color.red(color) * 3 / 4, Color.green(color), Color.blue(color)))
-            ).apply { cornerRadius = dp(26).toFloat() }
+            ).apply { cornerRadius = dp(20).toFloat() }
             stateListAnimator = null; setOnClickListener { action() }
         }
-        buttons.add(b); parent.addView(b, spaced())
+        b.minHeight = 0; b.minimumHeight = 0; b.setPadding(0, 0, 0, 0)
+        buttons.add(b); parent.addView(b, LinearLayout.LayoutParams(-1, dp(40)).apply { topMargin = dp(10) })
     }
 
     private fun section(root: LinearLayout, title: String, info: String) = column().also { c ->
-        c.background = rounded(card); c.setPadding(dp(18), dp(18), dp(18), dp(18))
-        c.addView(label(title, 18f, Color.WHITE).apply { typeface = Typeface.DEFAULT_BOLD })
-        c.addView(label(info, 13f, muted), spaced(4))
+        c.background = rounded(card); c.setPadding(dp(14), dp(12), dp(14), dp(12))
+        c.addView(label(title, 15f, fg).apply { typeface = Typeface.DEFAULT_BOLD })
+        c.addView(label(info, 12f, muted), spaced(2))
         root.addView(c, spaced())
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         actionBar?.hide()
-        window.statusBarColor = bg
-        window.navigationBarColor = bg
-        val root = column().apply { setPadding(dp(20), dp(20), dp(20), dp(20)) }
-        root.addView(label("CacheSweep", 28f, Color.WHITE).apply { typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER })
-        root.addView(label("Fast root cleaner", 13f, accent).apply { gravity = Gravity.CENTER }, spaced(2))
+        dark = getPreferences(MODE_PRIVATE).getBoolean("dark", true)
+        buildUi()
+    }
 
-        val circle = column().apply {
-            gravity = Gravity.CENTER
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                intArrayOf(Color.parseColor("#1E3A46"), card)
-            ).apply { shape = GradientDrawable.OVAL; setStroke(dp(8), accent) }
+    @Suppress("DEPRECATION")
+    private fun buildUi() {
+        buttons.clear()
+        window.decorView.systemUiVisibility = if (dark) 0 else
+            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        window.statusBarColor = bg
+        window.navigationBarColor = if (!dark && android.os.Build.VERSION.SDK_INT < 26) Color.BLACK else bg
+        val root = column().apply { setPadding(dp(18), dp(12), dp(18), dp(18)) }
+        val header = FrameLayout(this)
+        val toggle = Button(this).apply {
+            text = if (dark) "\u2600" else "\u263E"; textSize = 18f; setTextColor(fg)
+            contentDescription = "Switch light or dark mode"
+            background = rounded(card, 19); stateListAnimator = null
+            minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0; setPadding(0, 0, 0, 0)
+            setOnClickListener { toggleTheme() }
         }
-        total = label("--", 34f, Color.WHITE).apply { gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD }
-        circle.addView(total)
-        circle.addView(label("cache found", 13f, muted).apply { gravity = Gravity.CENTER })
-        root.addView(circle, LinearLayout.LayoutParams(dp(200), dp(200)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(20) })
-        pulse = ObjectAnimator.ofFloat(circle, "alpha", 1f, 0.45f).apply {
-            duration = 650; repeatCount = ObjectAnimator.INFINITE; repeatMode = ObjectAnimator.REVERSE
-        }
+        buttons.add(toggle)
+        header.addView(label("CacheSweep", 22f, fg).apply { typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER },
+            FrameLayout.LayoutParams(-1, dp(38)))
+        header.addView(toggle, FrameLayout.LayoutParams(dp(38), dp(38), Gravity.START))
+        root.addView(header)
+
+        val meter = FrameLayout(this)
+        ring = RingView(this, pick("#161F30", "#CBD5E1"), accent)
+        meter.addView(ring, FrameLayout.LayoutParams(-1, -1))
+        val inner = column().apply { gravity = Gravity.CENTER }
+        total = label("--", 28f, fg).apply { gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD }
+        inner.addView(total)
+        inner.addView(label("cache found", 12f, muted).apply { gravity = Gravity.CENTER })
+        meter.addView(inner, FrameLayout.LayoutParams(-1, -1))
+        root.addView(meter, LinearLayout.LayoutParams(dp(150), dp(150)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(14) })
         status = label("Root access required", 14f, muted).apply { gravity = Gravity.CENTER }
         root.addView(status, spaced())
         button(root, "Scan", accent) { scan() }
@@ -93,16 +140,24 @@ class MainActivity : Activity() {
         button(cache, "Clean cache", accent) { clean(cacheTargets) }
 
         val dalvik = section(root, art.name, "Reboot after cleaning. Next boot may be slow.")
-        artSize = label("", 15f, Color.WHITE)
+        artSize = label("", 13f, fg)
         dalvik.addView(artSize, spaced(8))
         button(dalvik, "Clean ART/Dalvik", warn) { clean(listOf(art)) }
 
         val trim = section(root, "FSTRIM", "Trims unused storage blocks")
-        button(trim, "Run FSTRIM", Color.parseColor("#A5B4FC")) { task("Trimming...") {
+        button(trim, "Run FSTRIM", violet) { task("Trimming...") {
             val ok = listOf("/data", "/cache").map { su("fstrim -v $it").first }.any { it }
             ({ status.text = if (ok) "Trim completed" else "Trim failed" })
         } }
         setContentView(ScrollView(this).apply { setBackgroundColor(bg); fitsSystemWindows = true; addView(root) })
+    }
+
+    private fun toggleTheme() {
+        val old = listOf(total, status, artSize).map { it.text }
+        dark = !dark
+        getPreferences(MODE_PRIVATE).edit().putBoolean("dark", dark).apply()
+        buildUi()
+        listOf(total, status, artSize).forEachIndexed { i, v -> v.text = old[i] }
     }
 
     /** Global mount namespace, so other apps' folders are visible. */
@@ -124,10 +179,10 @@ class MainActivity : Activity() {
     private fun task(message: String, work: () -> (() -> Unit)) {
         status.text = message
         buttons.forEach { it.isEnabled = false }
-        pulse.start()
+        ring.busy = true
         Thread {
             val update = work()
-            runOnUiThread { pulse.end(); (pulse.target as? android.view.View)?.alpha = 1f; update(); buttons.forEach { it.isEnabled = true } }
+            runOnUiThread { ring.busy = false; update(); buttons.forEach { it.isEnabled = true } }
         }.start()
     }
 
