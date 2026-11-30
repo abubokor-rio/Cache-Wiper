@@ -2,6 +2,11 @@ package com.abubokor.cachesweep
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Dialog
+import android.content.res.ColorStateList
+import android.widget.Toast
+import org.json.JSONArray
+import org.json.JSONObject
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -64,6 +69,37 @@ class PowerIcon(color: Int) : Drawable() {
     override fun getOpacity() = PixelFormat.TRANSLUCENT
 }
 
+data class CustomPath(val path: String, val enabled: Boolean)
+
+/** Rules that keep a custom path from wiping the system or all personal files. */
+object PathGuard {
+    private const val SHARED = "/data/media/0"
+    private val sharedAliases = listOf("/sdcard", "/storage/emulated/0", "/storage/self/primary", "/mnt/sdcard")
+    private val blockedTrees = listOf("/system", "/system_ext", "/vendor", "/product", "/odm", "/apex", "/proc",
+        "/sys", "/dev", "/data/system", "/data/system_ce", "/data/system_de", "/data/misc", "/data/adb", "/data/app")
+    private val blockedExact = setOf("/data/data", "/data/user", "/data/user/0", "/data/user_de", "/data/user_de/0",
+        "/data/media", "/data/local", "/storage/emulated", "/storage/self", "/mnt/media_rw", SHARED) +
+        listOf("Android", "Android/data", "Android/obb", "Android/media", "DCIM", "DCIM/Camera", "Pictures",
+            "Download", "Documents", "Movies", "Music").map { "$SHARED/$it" }
+
+    /** Returns the cleaned-up path, or null if it is unsafe. */
+    fun check(input: String): String? {
+        val raw = input.trim()
+        if (!raw.startsWith("/") || raw.any { it in "*?[]\n\r" }) return null
+        val parts = raw.split("/").filter { it.isNotEmpty() }
+        if (parts.size < 2 || parts.any { it == "." || it == ".." }) return null
+        var path = "/" + parts.joinToString("/")
+        sharedAliases.firstOrNull { path == it || path.startsWith("$it/") }?.let { path = SHARED + path.removePrefix(it) }
+        if (path in blockedExact || blockedTrees.any { path == it || path.startsWith("$it/") }) return null
+        // A whole SD card is also off limits.
+        if (parts.size == 2 && parts[0] == "storage") return null
+        if (parts.size == 3 && path.startsWith("/mnt/media_rw/")) return null
+        return path
+    }
+
+    fun quote(path: String) = "'" + path.replace("'", "'\\''") + "'"
+}
+
 class MainActivity : Activity() {
     private val cacheTargets = listOf(
         Target("Internal app cache", listOf("/data/data/*/cache", "/data/user_de/0/*/cache")),
@@ -83,7 +119,11 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var total: TextView
     private lateinit var ring: RingView
-    private lateinit var lifetime: TextView
+    private lateinit var caption: TextView
+    private lateinit var customList: LinearLayout
+    private var foundText = "--"
+    private var customSizes = listOf<Pair<String, Long>>()
+    private val showFound = Runnable { total.text = foundText; caption.text = "cache found" }
     private var dark = true
     private lateinit var artSize: TextView
 
@@ -171,7 +211,9 @@ class MainActivity : Activity() {
         val inner = column().apply { gravity = Gravity.CENTER }
         total = label("--", 28f, fg).apply { gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD }
         inner.addView(total)
-        inner.addView(label("cache found", 12f, muted).apply { gravity = Gravity.CENTER })
+        caption = label("cache found", 12f, muted).apply { gravity = Gravity.CENTER }
+        inner.addView(caption)
+        total.text = foundText
         meter.addView(inner, FrameLayout.LayoutParams(-1, -1))
         root.addView(meter, LinearLayout.LayoutParams(dp(150), dp(150)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(14) })
         status = label("Root access required", 14f, muted).apply { gravity = Gravity.CENTER }
@@ -179,15 +221,6 @@ class MainActivity : Activity() {
         button(root, "Scan", accent) { scan() }
 
         val cache = section(root, "Cache Clean", "App cache, logs, reports and other junk")
-        val stat = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            background = rounded(pick("#262047", "#F5F3FF"), 12); setPadding(dp(12), dp(8), dp(12), dp(8))
-        }
-        stat.addView(label("Total cleaned", 12f, muted), LinearLayout.LayoutParams(0, -2, 1f))
-        lifetime = label("", 15f, accent).apply { typeface = Typeface.DEFAULT_BOLD }
-        stat.addView(lifetime)
-        cache.addView(stat, spaced(8))
-        showLifetime()
         button(cache, "Clean cache", accent) { clean(cacheTargets) }
 
         val dalvik = section(root, art.name, "Reboot after cleaning. Next boot may be slow.")
@@ -200,6 +233,12 @@ class MainActivity : Activity() {
             val ok = listOf("/data", "/cache").map { su("fstrim -v $it").first }.any { it }
             ({ status.text = if (ok) "Trim completed" else "Trim failed" })
         } }
+        val custom = section(root, "Custom Paths  \u203A", "Tap to add or edit your own paths")
+        custom.isClickable = true
+        custom.setOnClickListener { editPaths() }
+        customList = column()
+        custom.addView(customList)
+        showCustomSizes()
         setContentView(ScrollView(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 intArrayOf(bg, pick("#17112E", "#E0F2FE"))); fitsSystemWindows = true; addView(root) })
     }
@@ -221,14 +260,94 @@ class MainActivity : Activity() {
 
     private fun lifetimeKb() = getPreferences(MODE_PRIVATE).getLong("cacheFreedKb", 0L)
 
-    private fun showLifetime() { lifetime.text = format(lifetimeKb()) }
+    private fun loadPaths(): List<CustomPath> = try {
+        val array = JSONArray(getPreferences(MODE_PRIVATE).getString("customPaths", "[]"))
+        (0 until array.length()).map { array.getJSONObject(it) }.map { CustomPath(it.getString("path"), it.getBoolean("on")) }
+    } catch (e: Exception) { emptyList() }
+
+    private fun savePaths(list: List<CustomPath>) {
+        val array = JSONArray()
+        list.forEach { array.put(JSONObject().put("path", it.path).put("on", it.enabled)) }
+        getPreferences(MODE_PRIVATE).edit().putString("customPaths", array.toString()).apply()
+    }
+
+    private fun showCustomSizes() {
+        customList.removeAllViews()
+        customSizes.forEach { (path, kb) ->
+            val row = LinearLayout(this)
+            row.addView(label(path, 12f, muted), LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(label(format(kb), 12f, fg).apply { setPadding(dp(8), 0, 0, 0) })
+            customList.addView(row, spaced(6))
+        }
+    }
+
+    private fun editPaths() {
+        if (buttons.any { !it.isEnabled }) return
+        val dialog = Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar)
+        val page = column().apply { setPadding(dp(18), dp(14), dp(18), dp(18)) }
+        page.addView(label("Custom Paths", 22f, fg).apply { typeface = Typeface.DEFAULT_BOLD })
+        page.addView(label("Ticked paths are cleaned with Clean cache, without confirmation. Folder contents or the file will be deleted.", 12f, muted), spaced(4))
+        val rows = column()
+        page.addView(rows)
+        val entries = mutableListOf<Pair<CheckBox, EditText>>()
+
+        fun addRow(item: CustomPath) {
+            val row = LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL; background = rounded(card, 12); setPadding(dp(6), 0, dp(6), 0)
+            }
+            val box = CheckBox(this).apply { isChecked = item.enabled; buttonTintList = ColorStateList.valueOf(accent) }
+            val input = EditText(this).apply {
+                setText(item.path); hint = "/sdcard/MyFolder/cache"; textSize = 13f
+                setTextColor(fg); setHintTextColor(muted); backgroundTintList = ColorStateList.valueOf(accent)
+                inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            }
+            val entry = box to input
+            val remove = label("\u00D7", 24f, warn).apply {
+                contentDescription = "Delete path"; setPadding(dp(10), dp(4), dp(10), dp(4))
+                setOnClickListener { entries.remove(entry); rows.removeView(row) }
+            }
+            row.addView(box)
+            row.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(remove)
+            entries.add(entry)
+            rows.addView(row, spaced(8))
+        }
+
+        loadPaths().forEach { addRow(it) }
+        if (entries.isEmpty()) addRow(CustomPath("", true))
+
+        fun action(name: String, color: Int, onTap: () -> Unit) = Button(this).apply {
+            text = name; isAllCaps = false; setTextColor(onButton); background = rounded(color, 20)
+            stateListAnimator = null; setOnClickListener { onTap() }
+            page.addView(this, LinearLayout.LayoutParams(-1, dp(42)).apply { topMargin = dp(10) })
+        }
+        action("+ Add path", violet) { addRow(CustomPath("", true)) }
+        action("Save", accent) {
+            val bad = entries.map { it.second }.filter { it.text.isNotBlank() && PathGuard.check(it.text.toString()) == null }
+            bad.forEach { it.error = "Unsafe or invalid path" }
+            if (bad.isEmpty()) dialog.dismiss()
+            else Toast.makeText(this, "Fix or delete the marked paths", Toast.LENGTH_LONG).show()
+        }
+        // Valid entries are saved however the window is closed.
+        dialog.setOnDismissListener {
+            savePaths(entries.filter { PathGuard.check(it.second.text.toString()) != null }
+                .map { CustomPath(it.second.text.toString().trim(), it.first.isChecked) })
+            customSizes = emptyList()
+            showCustomSizes()
+            status.text = "Paths saved. Tap Scan."
+        }
+        dialog.setContentView(ScrollView(this).apply { setBackgroundColor(bg); fitsSystemWindows = true; addView(page) })
+        dialog.show()
+        dialog.window?.setLayout(-1, -1)
+    }
 
     private fun toggleTheme() {
-        val old = listOf(total, status, artSize).map { it.text }
+        total.removeCallbacks(showFound)
+        val old = listOf(status, artSize).map { it.text }
         dark = !dark
         getPreferences(MODE_PRIVATE).edit().putBoolean("dark", dark).apply()
         buildUi()
-        listOf(total, status, artSize).forEachIndexed { i, v -> v.text = old[i] }
+        listOf(status, artSize).forEachIndexed { i, v -> v.text = old[i] }
     }
 
     /** Global mount namespace, so other apps' folders are visible. */
@@ -263,12 +382,37 @@ class MainActivity : Activity() {
 
     private fun hasRoot() = su("id").second.contains("uid=0")
 
+    /** Enabled custom paths, re-checked after resolving links on the device. */
+    private fun activeCustom(): List<Pair<String, String>> = loadPaths().filter { it.enabled }.mapNotNull { item ->
+        val safe = PathGuard.check(item.path) ?: return@mapNotNull null
+        val real = su("readlink -f ${PathGuard.quote(safe)}").second
+        val target = if (real.isEmpty()) safe else PathGuard.check(real) ?: return@mapNotNull null
+        item.path to target
+    }.distinctBy { it.second }
+
+    private fun customSize(path: String) =
+        su("du -sk ${PathGuard.quote(path)} 2>/dev/null | tail -n1").second.split(Regex("\\s+")).first().toLongOrNull() ?: 0L
+
+    private fun cleanCustom(path: String): Boolean {
+        val q = PathGuard.quote(path)
+        return su("if [ -d $q ]; then rm -rf $q/* $q/.[!.]* $q/..?*; elif [ -f $q ]; then rm -f $q; fi").first
+    }
+
     /** Measures sizes (background thread) and returns the UI update. */
-    private fun measure(message: String): () -> Unit {
-        val cacheKb = cacheTargets.sumOf { size(it) }
+    private fun measure(message: String, showTotal: Boolean = false): () -> Unit {
+        val custom = activeCustom().map { it.first to customSize(it.second) }
+        val cacheKb = cacheTargets.sumOf { size(it) } + custom.sumOf { it.second }
         val artKb = size(art)
         return {
-            total.text = format(cacheKb)
+            foundText = format(cacheKb)
+            customSizes = custom
+            showCustomSizes()
+            total.removeCallbacks(showFound)
+            if (showTotal) {
+                total.text = format(lifetimeKb())
+                caption.text = "total cleaned"
+                total.postDelayed(showFound, 5000)
+            } else showFound.run()
             artSize.text = "Size: ${format(artKb)}"
             status.text = message
         }
@@ -281,15 +425,17 @@ class MainActivity : Activity() {
     /** Deletes immediately, then rescans automatically. */
     private fun clean(chosen: List<Target>) = task("Cleaning...", cleanColor) {
         if (!hasRoot()) return@task ({ status.text = "Root access not available" })
-        val before = chosen.sumOf { size(it) }
+        val isCache = chosen == cacheTargets
+        val custom = if (isCache) activeCustom() else emptyList()
+        fun used() = chosen.sumOf { size(it) } + custom.sumOf { customSize(it.second) }
+        val before = used()
         val failed = chosen.filter { t -> !t.paths.map { su("rm -rf $it/* $it/.[!.]* $it/..?*").first }.all { it } }
-        val freed = maxOf(0L, before - chosen.sumOf { size(it) })
-        if (chosen == cacheTargets) {
-            getPreferences(MODE_PRIVATE).edit().putLong("cacheFreedKb", lifetimeKb() + freed).apply()
-        }
-        runOnUiThread { showLifetime(); status.text = "Re-scanning..."; ring.busyColor = scanColor }
+            .map { it.name } + custom.filter { !cleanCustom(it.second) }.map { it.first }
+        val freed = maxOf(0L, before - used())
+        if (isCache) getPreferences(MODE_PRIVATE).edit().putLong("cacheFreedKb", lifetimeKb() + freed).apply()
+        runOnUiThread { status.text = "Re-scanning..."; ring.busyColor = scanColor }
         measure(if (failed.isEmpty()) "Done! Freed ${format(freed)}"
-            else "Freed ${format(freed)}. Some failed: " + failed.joinToString { it.name })
+            else "Freed ${format(freed)}. Some failed: " + failed.joinToString(), isCache)
     }
 
     private fun format(kb: Long) = if (kb >= 1048576) "%.2f GB".format(kb / 1048576.0) else if (kb >= 1024) "%.1f MB".format(kb / 1024.0) else "$kb KB"
