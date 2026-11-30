@@ -12,6 +12,16 @@
 
 </div>
 
+## 📸 Screenshots
+
+<div align="center">
+
+<img src="https://raw.githubusercontent.com/abubokor-rio/Cache-Wiper/main/screenshots/Screenshot_20261130-223309148.jpg" width="280" alt="CacheSweep Light Theme"/>
+
+<img src="https://raw.githubusercontent.com/abubokor-rio/Cache-Wiper/main/screenshots/Screenshot_20261130-223312182.jpg" width="280" alt="CacheSweep Dark Theme"/>
+
+</div>
+
 ## ✨ Features
 
 - **One-tap Cache Clean**, followed by an automatic re-scan
