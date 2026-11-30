@@ -1,9 +1,8 @@
 package com.example.cachesweep
 
 import android.app.Activity
-import android.app.AlertDialog
+import android.animation.ObjectAnimator
 import android.os.Bundle
-import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -22,14 +21,16 @@ class MainActivity : Activity() {
         Target("Dropbox reports", listOf("/data/system/dropbox")),
         Target("Tombstones", listOf("/data/tombstones")),
         Target("ANR traces", listOf("/data/anr")),
-        Target("Gallery thumbnails", listOf("/data/media/0/DCIM/.thumbnails"))
+        Target("Gallery thumbnails", listOf("/data/media/0/DCIM/.thumbnails")),
+        Target("Usage stats", listOf("/data/system/usagestats")),
+        Target("Partition cache", listOf("/cache"))
     )
     private val art = Target("ART/Dalvik cache", listOf("/data/dalvik-cache"))
 
     private val buttons = mutableListOf<Button>()
     private lateinit var status: TextView
     private lateinit var total: TextView
-    private lateinit var details: LinearLayout
+    private lateinit var pulse: ObjectAnimator
     private lateinit var artSize: TextView
 
     private val bg = Color.parseColor("#0B111C")
@@ -47,7 +48,10 @@ class MainActivity : Activity() {
     private fun button(parent: LinearLayout, name: String, color: Int, action: () -> Unit) {
         val b = Button(this).apply {
             text = name; isAllCaps = false; textSize = 16f; setTextColor(bg); typeface = Typeface.DEFAULT_BOLD
-            background = rounded(color, 14); stateListAnimator = null; setOnClickListener { action() }
+            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(color, Color.argb(255, Color.red(color) * 3 / 4, Color.green(color), Color.blue(color)))
+            ).apply { cornerRadius = dp(26).toFloat() }
+            stateListAnimator = null; setOnClickListener { action() }
         }
         buttons.add(b); parent.addView(b, spaced())
     }
@@ -65,29 +69,33 @@ class MainActivity : Activity() {
         window.statusBarColor = bg
         window.navigationBarColor = bg
         val root = column().apply { setPadding(dp(20), dp(20), dp(20), dp(20)) }
-        root.addView(label("CacheSweep", 26f, Color.WHITE).apply { typeface = Typeface.DEFAULT_BOLD })
+        root.addView(label("CacheSweep", 28f, Color.WHITE).apply { typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER })
+        root.addView(label("Fast root cleaner", 13f, accent).apply { gravity = Gravity.CENTER }, spaced(2))
 
         val circle = column().apply {
             gravity = Gravity.CENTER
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(card); setStroke(dp(8), accent) }
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                intArrayOf(Color.parseColor("#1E3A46"), card)
+            ).apply { shape = GradientDrawable.OVAL; setStroke(dp(8), accent) }
         }
         total = label("--", 34f, Color.WHITE).apply { gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD }
         circle.addView(total)
         circle.addView(label("cache found", 13f, muted).apply { gravity = Gravity.CENTER })
         root.addView(circle, LinearLayout.LayoutParams(dp(200), dp(200)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(20) })
+        pulse = ObjectAnimator.ofFloat(circle, "alpha", 1f, 0.45f).apply {
+            duration = 650; repeatCount = ObjectAnimator.INFINITE; repeatMode = ObjectAnimator.REVERSE
+        }
         status = label("Root access required", 14f, muted).apply { gravity = Gravity.CENTER }
         root.addView(status, spaced())
         button(root, "Scan", accent) { scan() }
 
-        val cache = section(root, "Cache Clean", "App cache, logs, crash reports and thumbnails")
-        details = column()
-        cache.addView(details)
-        button(cache, "Clean cache", accent) { confirm("Clean cache?", "App cache, temp files, logs, crash reports and thumbnails will be deleted.", cacheTargets) }
+        val cache = section(root, "Cache Clean", "App cache, logs, reports and other junk")
+        button(cache, "Clean cache", accent) { clean(cacheTargets) }
 
-        val dalvik = section(root, art.name, "Risky: apps may open slowly. Reboot after cleaning.")
+        val dalvik = section(root, art.name, "Reboot after cleaning. Next boot may be slow.")
         artSize = label("", 15f, Color.WHITE)
         dalvik.addView(artSize, spaced(8))
-        button(dalvik, "Clean ART/Dalvik", warn) { confirm("Clean ART/Dalvik cache?", "Back up first. Reboot right after; the next boot may be slow.", listOf(art)) }
+        button(dalvik, "Clean ART/Dalvik", warn) { clean(listOf(art)) }
 
         val trim = section(root, "FSTRIM", "Trims unused storage blocks")
         button(trim, "Run FSTRIM", Color.parseColor("#A5B4FC")) { task("Trimming...") {
@@ -116,44 +124,41 @@ class MainActivity : Activity() {
     private fun task(message: String, work: () -> (() -> Unit)) {
         status.text = message
         buttons.forEach { it.isEnabled = false }
+        pulse.start()
         Thread {
             val update = work()
-            runOnUiThread { update(); buttons.forEach { it.isEnabled = true } }
+            runOnUiThread { pulse.end(); (pulse.target as? android.view.View)?.alpha = 1f; update(); buttons.forEach { it.isEnabled = true } }
         }.start()
     }
 
     private fun size(t: Target) =
         su("du -csk ${t.paths.joinToString(" ")} 2>/dev/null | tail -n1").second.split(Regex("\\s+")).first().toLongOrNull() ?: 0L
 
-    private fun scan() = task("Scanning...") {
-        if (!su("id").second.contains("uid=0")) return@task ({ status.text = "Root access not available" })
-        val sizes = cacheTargets.map { size(it) }
+    private fun hasRoot() = su("id").second.contains("uid=0")
+
+    /** Measures sizes (background thread) and returns the UI update. */
+    private fun measure(message: String): () -> Unit {
+        val cacheKb = cacheTargets.sumOf { size(it) }
         val artKb = size(art)
-        ({
-            details.removeAllViews()
-            cacheTargets.forEachIndexed { i, t ->
-                val row = LinearLayout(this)
-                row.addView(label(t.name, 14f, muted), LinearLayout.LayoutParams(0, -2, 1f))
-                row.addView(label(format(sizes[i]), 14f, Color.WHITE))
-                details.addView(row, spaced(10))
-            }
-            total.text = format(sizes.sum())
+        return {
+            total.text = format(cacheKb)
             artSize.text = "Size: ${format(artKb)}"
-            status.text = "Scan complete"
-        })
+            status.text = message
+        }
     }
 
-    private fun confirm(title: String, message: String, chosen: List<Target>) {
-        AlertDialog.Builder(this)
-            .setTitle(title)
-            .setMessage(message)
-            .setPositiveButton("Delete") { _, _ -> task("Cleaning...") {
-                val failed = chosen.filter { t -> !t.paths.map { su("rm -rf $it/*").first }.all { it } }
-                ({ status.text = if (failed.isEmpty()) "Done. Scan again to verify."
-                    else "Failed: " + failed.joinToString { it.name } })
-            } }
-            .setNegativeButton("Cancel", null)
-            .show()
+    private fun scan() = task("Scanning...") {
+        if (!hasRoot()) ({ status.text = "Root access not available" }) else measure("Scan complete")
+    }
+
+    /** Deletes immediately, then rescans automatically. */
+    private fun clean(chosen: List<Target>) = task("Cleaning...") {
+        if (!hasRoot()) return@task ({ status.text = "Root access not available" })
+        val before = chosen.sumOf { size(it) }
+        val failed = chosen.filter { t -> !t.paths.map { su("rm -rf $it/*").first }.all { it } }
+        val freed = maxOf(0L, before - chosen.sumOf { size(it) })
+        measure(if (failed.isEmpty()) "Done! Freed ${format(freed)}"
+            else "Freed ${format(freed)}. Some failed: " + failed.joinToString { it.name })
     }
 
     private fun format(kb: Long) = if (kb >= 1048576) "%.2f GB".format(kb / 1048576.0) else if (kb >= 1024) "%.1f MB".format(kb / 1024.0) else "$kb KB"
