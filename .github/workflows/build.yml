@@ -19,6 +19,8 @@ jobs:
         env:
           KEYSTORE_FILE: ${{ runner.temp }}/key.jks
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-        run: gradle assembleDebug
+        run: gradle assembleRelease
+      - name: Rename APK
+        run: mv app/build/outputs/apk/release/app-release.apk CacheSweep-v1.0.apk
       - uses: actions/upload-artifact@v7
-        with: { name: CacheSweep-debug, path: app/build/outputs/apk/debug/app-debug.apk }
+        with: { name: CacheSweep-release, path: CacheSweep-v1.0.apk }
