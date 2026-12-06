@@ -13,6 +13,8 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.view.View
 import android.os.Bundle
+import android.os.SystemClock
+import java.util.Locale
 import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.PixelFormat
@@ -41,7 +43,7 @@ class RingView(context: Context, private val track: Int, private val color: Int)
         canvas.drawOval(box, paint)
         if (busy) {
             paint.color = busyColor
-            canvas.drawArc(box, (System.currentTimeMillis() % 1100) * 360f / 1100, 90f, false, paint)
+            canvas.drawArc(box, (SystemClock.uptimeMillis() % 1100) * 360f / 1100, 90f, false, paint)
             postInvalidateOnAnimation()
         }
     }
@@ -173,6 +175,12 @@ class MainActivity : Activity() {
         actionBar?.hide()
         dark = getPreferences(MODE_PRIVATE).getBoolean("dark", true)
         buildUi()
+        Thread {
+            val ok = hasRoot()
+            runOnUiThread {
+                if (status.text.toString() == "Checking root...") status.text = if (ok) "Ready" else "Root access required"
+            }
+        }.start()
     }
 
     @Suppress("DEPRECATION")
@@ -217,8 +225,10 @@ class MainActivity : Activity() {
         total.text = foundText
         meter.addView(inner, FrameLayout.LayoutParams(-1, -1))
         root.addView(meter, LinearLayout.LayoutParams(dp(150), dp(150)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(14) })
-        status = label("Root access required", 14f, muted).apply { gravity = Gravity.CENTER }
-        root.addView(status, spaced())
+        status = label("Checking root...", 13f, muted).apply {
+            gravity = Gravity.CENTER; background = rounded(card, 14); setPadding(dp(14), dp(6), dp(14), dp(6))
+        }
+        root.addView(status, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(10) })
         button(root, "Scan", pick("#34D399", "#059669"), pick("#10B981", "#047857")) { scan() }
 
         val cache = section(root, "Cache Clean", "App cache, logs, reports and other junk")
@@ -240,6 +250,7 @@ class MainActivity : Activity() {
         val custom = section(root, "Custom Paths  \u203A", "Tap to add or edit your own paths")
         custom.isClickable = true
         custom.setOnClickListener { editPaths() }
+        root.addView(label("CacheSweep v1.1", 11f, muted).apply { gravity = Gravity.CENTER }, spaced(16))
         setContentView(ScrollView(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 intArrayOf(bg, pick("#17112E", "#E0F2FE"))); fitsSystemWindows = true; addView(root) })
     }
@@ -290,7 +301,7 @@ class MainActivity : Activity() {
                 }
             }
             row.addView(box, LinearLayout.LayoutParams(0, -2, 1f))
-            row.addView(label(if (kb < 0) "Blocked" else format(kb), 12f, fg).apply { setPadding(dp(8), 0, 0, 0) })
+            row.addView(label(when { kb == -1L -> "Blocked"; kb == -2L -> "Already counted"; else -> format(kb) }, 12f, fg).apply { setPadding(dp(8), 0, 0, 0) })
             customList.addView(row, spaced(4))
         }
     }
@@ -299,7 +310,7 @@ class MainActivity : Activity() {
     private fun updateTotal() {
         val base = baseKb ?: return
         val ticked = loadPaths().filter { it.enabled }.map { it.path }.toSet()
-        foundText = format(base + customSizes.filter { it.first in ticked }.sumOf { maxOf(0L, it.second) })
+        foundText = format(base + countedKb(customSizes, ticked))
         total.removeCallbacks(showFound)
         showFound.run()
     }
@@ -405,11 +416,33 @@ class MainActivity : Activity() {
     private fun size(t: Target) =
         su("du -csk ${t.paths.joinToString(" ")} 2>/dev/null | tail -n1").second.split(Regex("\\s+")).first().toLongOrNull() ?: 0L
 
-    private fun hasRoot() = su("id").second.contains("uid=0")
+    @Volatile private var rootOk = false
+
+    private fun hasRoot(): Boolean {
+        if (!rootOk) rootOk = su("id").second.contains("uid=0")
+        return rootOk
+    }
+
+    /** True when a built-in Cache Clean item already covers this path. */
+    private fun covered(real: String): Boolean {
+        val roots = cacheTargets.flatMap { it.paths }.filter { '*' !in it }
+        val patterns = listOf(Regex("^/data/(data|user/0|user_de/0)/[^/]+/cache(/.*)?$"),
+            Regex("^/data/media/0/Android/data/[^/]+/cache(/.*)?$"))
+        return roots.any { real == it || real.startsWith("$it/") || it.startsWith("$real/") } || patterns.any { it.matches(real) }
+    }
+
+    /** Size of the ticked paths, counting a folder inside another ticked folder only once. */
+    private fun countedKb(sizes: List<Pair<String, Long>>, ticked: Set<String>): Long {
+        val on = sizes.filter { it.first in ticked && it.second >= 0 }
+        fun norm(p: String) = PathGuard.check(p) ?: p
+        return on.filter { a -> on.none { b -> b !== a && norm(a.first).startsWith(norm(b.first) + "/") } }.sumOf { it.second }
+    }
 
     /** Enabled custom paths, re-checked after resolving links on the device. */
     private fun activeCustom(): List<Pair<String, String>> = loadPaths().filter { it.enabled }
-        .mapNotNull { item -> resolve(item.path)?.let { item.path to it } }.distinctBy { it.second }
+        .mapNotNull { item -> resolve(item.path)?.let { item.path to it } }
+        .filter { !covered(it.second) }.distinctBy { it.second }
+        .let { list -> list.filter { a -> list.none { b -> b !== a && a.second.startsWith(b.second + "/") } } }
 
     /** Real location of a custom path, or null if it points somewhere unsafe. */
     private fun resolve(path: String): String? {
@@ -428,10 +461,10 @@ class MainActivity : Activity() {
 
     /** Measures sizes (background thread) and returns the UI update. */
     private fun measure(message: String, showTotal: Boolean = false): () -> Unit {
-        val custom = loadPaths().map { item -> item.path to (resolve(item.path)?.let { customSize(it) } ?: -1L) }
+        val custom = loadPaths().map { item -> item.path to (resolve(item.path)?.let { if (covered(it)) -2L else customSize(it) } ?: -1L) }
         val base = cacheTargets.sumOf { size(it) }
         val ticked = loadPaths().filter { it.enabled }.map { it.path }.toSet()
-        val cacheKb = base + custom.filter { it.first in ticked }.sumOf { maxOf(0L, it.second) }
+        val cacheKb = base + countedKb(custom, ticked)
         val artKb = size(art)
         return {
             baseKb = base
@@ -469,5 +502,5 @@ class MainActivity : Activity() {
             else "Freed ${format(freed)}. Some failed: " + failed.joinToString(), isCache)
     }
 
-    private fun format(kb: Long) = if (kb >= 1048576) "%.2f GB".format(kb / 1048576.0) else if (kb >= 1024) "%.1f MB".format(kb / 1024.0) else "$kb KB"
+    private fun format(kb: Long) = if (kb >= 1048576) "%.2f GB".format(Locale.US, kb / 1048576.0) else if (kb >= 1024) "%.1f MB".format(Locale.US, kb / 1024.0) else "$kb KB"
 }
