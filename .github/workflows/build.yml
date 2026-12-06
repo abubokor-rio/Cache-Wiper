@@ -21,6 +21,6 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: gradle assembleRelease
       - name: Rename APK
-        run: mv app/build/outputs/apk/release/app-release.apk CacheSweep-v1.0.apk
+        run: mv app/build/outputs/apk/release/app-release.apk CacheSweep-v1.1.apk
       - uses: actions/upload-artifact@v7
-        with: { name: CacheSweep-release, path: CacheSweep-v1.0.apk }
+        with: { name: CacheSweep-release, path: CacheSweep-v1.1.apk }
