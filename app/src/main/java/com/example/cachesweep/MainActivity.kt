@@ -126,7 +126,10 @@ class MainActivity : Activity() {
     private var foundText = "--"
     private var baseKb: Long? = null
     private var customSizes = listOf<Pair<String, Long>>()
-    private val showFound = Runnable { total.text = foundText; caption.text = "cache found" }
+    private val showFound = Runnable {
+        if (baseKb == null) { total.text = format(lifetimeKb()); caption.text = "total cleaned" }
+        else { total.text = foundText; caption.text = "cache found" }
+    }
     private var dark = true
     private lateinit var artSize: TextView
 
@@ -178,7 +181,7 @@ class MainActivity : Activity() {
         Thread {
             val ok = hasRoot()
             runOnUiThread {
-                if (status.text.toString() == "Checking root...") status.text = if (ok) "Ready" else "Root access required"
+                if (!ok && status.text.isEmpty()) status.text = "Root not found. Grant root access to use CacheSweep."
             }
         }.start()
     }
@@ -222,11 +225,20 @@ class MainActivity : Activity() {
         inner.addView(total)
         caption = label("cache found", 12f, muted).apply { gravity = Gravity.CENTER }
         inner.addView(caption)
-        total.text = foundText
+        showFound.run()
         meter.addView(inner, FrameLayout.LayoutParams(-1, -1))
         root.addView(meter, LinearLayout.LayoutParams(dp(150), dp(150)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(14) })
-        status = label("Checking root...", 13f, muted).apply {
+        status = label("", 13f, muted).apply {
             gravity = Gravity.CENTER; background = rounded(card, 14); setPadding(dp(14), dp(6), dp(14), dp(6))
+            visibility = View.GONE
+            // The chip only shows while it has a message.
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(e: android.text.Editable?) {
+                    visibility = if (e.isNullOrBlank()) View.GONE else View.VISIBLE
+                }
+            })
         }
         root.addView(status, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(10) })
         button(root, "Scan", pick("#34D399", "#059669"), pick("#10B981", "#047857")) { scan() }
@@ -250,7 +262,6 @@ class MainActivity : Activity() {
         val custom = section(root, "Custom Paths  \u203A", "Tap to add or edit your own paths")
         custom.isClickable = true
         custom.setOnClickListener { editPaths() }
-        root.addView(label("CacheSweep v1.1", 11f, muted).apply { gravity = Gravity.CENTER }, spaced(16))
         setContentView(ScrollView(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 intArrayOf(bg, pick("#17112E", "#E0F2FE"))); fitsSystemWindows = true; addView(root) })
     }
@@ -475,7 +486,7 @@ class MainActivity : Activity() {
             if (showTotal) {
                 total.text = format(lifetimeKb())
                 caption.text = "total cleaned"
-                total.postDelayed(showFound, 5000)
+                total.postDelayed(showFound, 3000)
             } else showFound.run()
             artSize.text = "Size: ${format(artKb)}"
             status.text = message
@@ -483,12 +494,12 @@ class MainActivity : Activity() {
     }
 
     private fun scan() = task("Scanning...", scanColor) {
-        if (!hasRoot()) ({ status.text = "Root access not available" }) else measure("Scan complete")
+        if (!hasRoot()) ({ status.text = "Root not found. Grant root access to use CacheSweep." }) else measure("Scan complete")
     }
 
     /** Deletes immediately, then rescans automatically. */
     private fun clean(chosen: List<Target>) = task("Cleaning...", cleanColor) {
-        if (!hasRoot()) return@task ({ status.text = "Root access not available" })
+        if (!hasRoot()) return@task ({ status.text = "Root not found. Grant root access to use CacheSweep." })
         val isCache = chosen == cacheTargets
         val custom = if (isCache) activeCustom() else emptyList()
         fun used() = chosen.sumOf { size(it) } + custom.sumOf { customSize(it.second) }
