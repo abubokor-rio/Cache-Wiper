@@ -397,7 +397,8 @@ class MainActivity : Activity() {
 
     private fun su(command: String) = run(suArgs, command)
 
-    private fun run(args: List<String>, command: String): Pair<Boolean, String> = try {
+     private fun run(args: List<String>, command: String): Pair<Boolean, String> {
+    return try {
         val p = ProcessBuilder(args).redirectErrorStream(true).start()
         p.outputStream.bufferedWriter().use { it.write("$command\nexit\n") }
         val out = StringBuilder()
@@ -415,6 +416,7 @@ class MainActivity : Activity() {
         reader.join(2000)
         Pair(p.exitValue() == 0, out.toString().trim())
     } catch (e: Exception) { Pair(false, e.message ?: "su not found") }
+     }
 
     private fun task(message: String, color: Int = scanColor, work: () -> (() -> Unit)) {
         status.text = message
