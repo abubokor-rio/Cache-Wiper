@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Dark theme -->
+    <color name="dark_bg">#0C0A1D</color>
+    <color name="dark_card">#1B1735</color>
+    <color name="dark_fg">#F5F3FF</color>
+    <color name="dark_accent">#22D3EE</color>
+    <color name="dark_muted">#A5A1C8</color>
+    <color name="dark_warn">#FB7185</color>
+    <color name="dark_violet">#C4B5FD</color>
+    <color name="dark_on_button">#0C0A1D</color>
+    <color name="dark_stroke">#332C5E</color>
+    <color name="dark_nav">#17112E</color>
+    <color name="dark_ring_track">#2A2256</color>
+    <color name="dark_scan">#60A5FA</color>
+    <color name="dark_clean">#F87171</color>
+    <color name="dark_scan_end">#818CF8</color>
+    <color name="dark_scan_btn">#34D399</color>
+    <color name="dark_scan_btn_end">#10B981</color>
+
+    <!-- Light theme -->
+    <color name="light_bg">#F5F3FF</color>
+    <color name="light_card">#FFFFFF</color>
+    <color name="light_fg">#1E1B4B</color>
+    <color name="light_accent">#7C3AED</color>
+    <color name="light_muted">#625D84</color>
+    <color name="light_warn">#BE123C</color>
+    <color name="light_violet">#4F46E5</color>
+    <color name="light_on_button">#FFFFFF</color>
+    <color name="light_stroke">#DDD6FE</color>
+    <color name="light_nav">#E0F2FE</color>
+    <color name="light_ring_track">#DDD6FE</color>
+    <color name="light_scan">#1D4ED8</color>
+    <color name="light_clean">#DC2626</color>
+    <color name="light_scan_end">#2563EB</color>
+    <color name="light_scan_btn">#059669</color>
+    <color name="light_scan_btn_end">#047857</color>
+</resources>
