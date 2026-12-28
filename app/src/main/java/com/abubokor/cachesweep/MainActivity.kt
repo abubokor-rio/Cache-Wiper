@@ -31,7 +31,9 @@ class RingView(context: Context, private val track: Int, private val color: Int)
     var busy = false
         set(value) { field = value; invalidate() }
     var busyColor = color
+    var iconColor = color
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
+    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
     private val box = RectF()
 
     override fun onDraw(canvas: Canvas) {
@@ -44,6 +46,21 @@ class RingView(context: Context, private val track: Int, private val color: Int)
             paint.color = busyColor
             canvas.drawArc(box, (SystemClock.uptimeMillis() % 1100) * 360f / 1100, 90f, false, paint)
             postInvalidateOnAnimation()
+        }
+        val cx = width / 2f
+        val cy = height / 2f
+        val r = width * 0.09f
+        iconPaint.strokeWidth = width * 0.018f
+        iconPaint.color = iconColor
+        if (busy) {
+            iconPaint.style = Paint.Style.STROKE
+            val a = (SystemClock.uptimeMillis() % 1100) * 360f / 1100
+            canvas.drawArc(RectF(cx - r, cy - r, cx + r, cy + r), a, 270f, false, iconPaint)
+        } else {
+            iconPaint.style = Paint.Style.STROKE
+            canvas.drawCircle(cx, cy, r, iconPaint)
+            iconPaint.style = Paint.Style.FILL
+            canvas.drawCircle(cx, cy, r * 0.35f, iconPaint)
         }
     }
 }
@@ -199,15 +216,16 @@ class MainActivity : Activity() {
         val root = column().apply { setPadding(dp(18), dp(12), dp(18), dp(18)) }
 
         val hero = column().apply {
-            background = rounded(card, 24)
-            setPadding(dp(16), dp(14), dp(16), dp(16))
+            background = rounded(card, 20)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
         }
 
         val heroHeader = FrameLayout(this)
+        heroHeader.minimumHeight = dp(32)
         val toggle = Button(this).apply {
-            text = if (dark) "\u2600" else "\u263E"; textSize = 18f; setTextColor(fg)
+            text = if (dark) "\u2600" else "\u263E"; textSize = 15f; setTextColor(fg)
             contentDescription = "Switch light or dark mode"
-            background = rounded(card, 19); stateListAnimator = null
+            background = rounded(card, 16); stateListAnimator = null
             minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0; setPadding(0, 0, 0, 0)
             setOnClickListener { toggleTheme() }
         }
@@ -215,18 +233,18 @@ class MainActivity : Activity() {
         val reboot = Button(this).apply {
             text = ""; foreground = PowerIcon(warn)
             contentDescription = "Reboot phone"
-            background = rounded(card, 19); stateListAnimator = null
+            background = rounded(card, 16); stateListAnimator = null
             minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0; setPadding(0, 0, 0, 0)
             setOnClickListener { confirmReboot() }
         }
         buttons.add(reboot)
-        heroHeader.addView(label("CacheSweep", 22f, fg).apply {
+        heroHeader.addView(label("CacheSweep", 18f, fg).apply {
             typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER_VERTICAL
-        }, FrameLayout.LayoutParams(-1, dp(38)))
-        heroHeader.addView(toggle, FrameLayout.LayoutParams(dp(38), dp(38), Gravity.END).apply {
-            rightMargin = dp(46)
+        }, FrameLayout.LayoutParams(-1, dp(32)))
+        heroHeader.addView(toggle, FrameLayout.LayoutParams(dp(32), dp(32), Gravity.END).apply {
+            rightMargin = dp(38)
         })
-        heroHeader.addView(reboot, FrameLayout.LayoutParams(dp(38), dp(38), Gravity.END))
+        heroHeader.addView(reboot, FrameLayout.LayoutParams(dp(32), dp(32), Gravity.END))
         hero.addView(heroHeader)
 
         val meter = FrameLayout(this).apply {
@@ -234,20 +252,21 @@ class MainActivity : Activity() {
             setOnClickListener { if (!ring.busy) scan() }
         }
         ring = RingView(this, ringTrack, accent)
+        ring.iconColor = fg
         meter.addView(ring, FrameLayout.LayoutParams(-1, -1))
         val inner = column().apply { gravity = Gravity.CENTER }
-        total = label("--", 28f, fg).apply { gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD }
+        total = label("--", 24f, fg).apply { gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD }
         inner.addView(total)
-        caption = label("cache found", 12f, muted).apply { gravity = Gravity.CENTER }
+        caption = label("cache found", 11f, muted).apply { gravity = Gravity.CENTER }
         inner.addView(caption)
         showFound.run()
         meter.addView(inner, FrameLayout.LayoutParams(-1, -1))
-        hero.addView(meter, LinearLayout.LayoutParams(dp(150), dp(150)).apply {
-            gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(6)
+        hero.addView(meter, LinearLayout.LayoutParams(dp(120), dp(120)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(2)
         })
 
-        status = label("", 13f, muted).apply {
-            gravity = Gravity.CENTER; background = rounded(card, 14); setPadding(dp(14), dp(6), dp(14), dp(6))
+        status = label("", 12f, muted).apply {
+            gravity = Gravity.CENTER; background = rounded(card, 12); setPadding(dp(12), dp(4), dp(12), dp(4))
             visibility = View.GONE
             addTextChangedListener(object : android.text.TextWatcher {
                 override fun beforeTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -258,7 +277,7 @@ class MainActivity : Activity() {
             })
         }
         hero.addView(status, LinearLayout.LayoutParams(-2, -2).apply {
-            gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(10)
+            gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(4)
         })
 
         root.addView(hero, spaced())
