@@ -15,6 +15,7 @@ import android.view.View
 import android.os.Bundle
 import android.os.SystemClock
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.PixelFormat
@@ -24,10 +25,8 @@ import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.widget.*
 
-/** Paths are fixed constants; user input never reaches the root shell. */
 data class Target(val name: String, val paths: List<String>)
 
-/** Meter ring: a smooth arc travels around it while a task is running. */
 class RingView(context: Context, private val track: Int, private val color: Int) : View(context) {
     var busy = false
         set(value) { field = value; invalidate() }
@@ -49,7 +48,6 @@ class RingView(context: Context, private val track: Int, private val color: Int)
     }
 }
 
-/** Power symbol drawn in code, so it does not depend on device fonts. */
 class PowerIcon(color: Int) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         this.color = color; style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND
@@ -73,7 +71,6 @@ class PowerIcon(color: Int) : Drawable() {
 
 data class CustomPath(val path: String, val enabled: Boolean)
 
-/** Rules that keep a custom path from wiping the system or all personal files. */
 object PathGuard {
     private const val SHARED = "/data/media/0"
     private val sharedAliases = listOf("/sdcard", "/storage/emulated/0", "/storage/self/primary", "/mnt/sdcard")
@@ -84,7 +81,6 @@ object PathGuard {
         listOf("Android", "Android/data", "Android/obb", "Android/media", "DCIM", "DCIM/Camera", "Pictures",
             "Download", "Documents", "Movies", "Music").map { "$SHARED/$it" }
 
-    /** Returns the cleaned-up path, or null if it is unsafe. */
     fun check(input: String): String? {
         val raw = input.trim()
         if (!raw.startsWith("/") || raw.any { it in "*?[]\n\r" }) return null
@@ -93,7 +89,6 @@ object PathGuard {
         var path = "/" + parts.joinToString("/")
         sharedAliases.firstOrNull { path == it || path.startsWith("$it/") }?.let { path = SHARED + path.removePrefix(it) }
         if (path in blockedExact || blockedTrees.any { path == it || path.startsWith("$it/") }) return null
-        // A whole SD card is also off limits.
         if (parts.size == 2 && parts[0] == "storage") return null
         if (parts.size == 3 && path.startsWith("/mnt/media_rw/")) return null
         return path
@@ -133,19 +128,27 @@ class MainActivity : Activity() {
     private var dark = true
     private lateinit var artSize: TextView
 
-    private fun pick(night: String, day: String) = Color.parseColor(if (dark) night else day)
-    private val bg get() = pick("#0C0A1D", "#F5F3FF")
-    private val card get() = pick("#1B1735", "#FFFFFF")
-    private val fg get() = pick("#F5F3FF", "#1E1B4B")
-    private val accent get() = pick("#22D3EE", "#7C3AED")
-    private val muted get() = pick("#A5A1C8", "#625D84")
-    private val warn get() = pick("#FB7185", "#BE123C")
-    private val violet get() = pick("#C4B5FD", "#4F46E5")
-    private val onButton get() = pick("#0C0A1D", "#FFFFFF")
+    private fun pickRes(nightId: Int, dayId: Int) = resources.getColor(if (dark) nightId else dayId)
+    private val bg get() = pickRes(R.color.dark_bg, R.color.light_bg)
+    private val card get() = pickRes(R.color.dark_card, R.color.light_card)
+    private val fg get() = pickRes(R.color.dark_fg, R.color.light_fg)
+    private val accent get() = pickRes(R.color.dark_accent, R.color.light_accent)
+    private val muted get() = pickRes(R.color.dark_muted, R.color.light_muted)
+    private val warn get() = pickRes(R.color.dark_warn, R.color.light_warn)
+    private val violet get() = pickRes(R.color.dark_violet, R.color.light_violet)
+    private val onButton get() = pickRes(R.color.dark_on_button, R.color.light_on_button)
+    private val strokeColor get() = pickRes(R.color.dark_stroke, R.color.light_stroke)
+    private val ringTrack get() = pickRes(R.color.dark_ring_track, R.color.light_ring_track)
+    private val navColor get() = pickRes(R.color.dark_nav, R.color.light_nav)
+    private val scanColor get() = pickRes(R.color.dark_scan, R.color.light_scan)
+    private val cleanColor get() = pickRes(R.color.dark_clean, R.color.light_clean)
+    private val scanEndColor get() = pickRes(R.color.dark_scan_end, R.color.light_scan_end)
+    private val scanBtnColor get() = pickRes(R.color.dark_scan_btn, R.color.light_scan_btn)
+    private val scanBtnEndColor get() = pickRes(R.color.dark_scan_btn_end, R.color.light_scan_btn_end)
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun rounded(color: Int, radius: Int = 18) = GradientDrawable().apply {
-        setColor(color); cornerRadius = dp(radius).toFloat(); setStroke(dp(1), pick("#332C5E", "#DDD6FE"))
+        setColor(color); cornerRadius = dp(radius).toFloat(); setStroke(dp(1), strokeColor)
     }
     private fun spaced(top: Int = 10) = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(top) }
     private fun label(value: String, sp: Float, color: Int) = TextView(this).apply { text = value; textSize = sp; setTextColor(color) }
@@ -158,7 +161,7 @@ class MainActivity : Activity() {
         val b = Button(this).apply {
             text = name; isAllCaps = false; textSize = 14f; setTextColor(onButton); typeface = Typeface.DEFAULT_BOLD
             background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(color, end ?: blend(color, pick("#818CF8", "#2563EB")))
+                intArrayOf(color, end ?: blend(color, scanEndColor))
             ).apply { cornerRadius = dp(20).toFloat() }
             stateListAnimator = null; setOnClickListener { action() }
         }
@@ -192,7 +195,7 @@ class MainActivity : Activity() {
         window.decorView.systemUiVisibility = if (dark) 0 else
             View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         window.statusBarColor = bg
-        window.navigationBarColor = if (!dark && android.os.Build.VERSION.SDK_INT < 26) Color.BLACK else pick("#17112E", "#E0F2FE")
+        window.navigationBarColor = if (!dark && android.os.Build.VERSION.SDK_INT < 26) Color.BLACK else navColor
         val root = column().apply { setPadding(dp(18), dp(12), dp(18), dp(18)) }
         val header = FrameLayout(this)
         val toggle = Button(this).apply {
@@ -218,7 +221,7 @@ class MainActivity : Activity() {
         root.addView(header)
 
         val meter = FrameLayout(this)
-        ring = RingView(this, pick("#2A2256", "#DDD6FE"), accent)
+        ring = RingView(this, ringTrack, accent)
         meter.addView(ring, FrameLayout.LayoutParams(-1, -1))
         val inner = column().apply { gravity = Gravity.CENTER }
         total = label("--", 28f, fg).apply { gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD }
@@ -231,7 +234,6 @@ class MainActivity : Activity() {
         status = label("", 13f, muted).apply {
             gravity = Gravity.CENTER; background = rounded(card, 14); setPadding(dp(14), dp(6), dp(14), dp(6))
             visibility = View.GONE
-            // The chip only shows while it has a message.
             addTextChangedListener(object : android.text.TextWatcher {
                 override fun beforeTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun onTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -241,18 +243,18 @@ class MainActivity : Activity() {
             })
         }
         root.addView(status, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(10) })
-        button(root, "Scan", pick("#34D399", "#059669"), pick("#10B981", "#047857")) { scan() }
+        button(root, "Scan", scanBtnColor, scanBtnEndColor) { scan() }
 
         val cache = section(root, "Cache Clean", "App cache, logs, reports and other junk")
         customList = column()
         cache.addView(customList)
         showCustomSizes()
-        button(cache, "Clean cache", accent) { clean(cacheTargets) }
+        button(cache, "Clean cache", accent) { clean(cacheTargets, isCache = true) }
 
         val dalvik = section(root, art.name, "Reboot after cleaning. Next boot may be slow.")
         artSize = label("", 13f, fg)
         dalvik.addView(artSize, spaced(8))
-        button(dalvik, "Clean ART/Dalvik", warn) { clean(listOf(art)) }
+        button(dalvik, "Clean ART/Dalvik", warn) { clean(listOf(art), isCache = false) }
 
         val trim = section(root, "FSTRIM", "Trims unused storage blocks")
         button(trim, "Run FSTRIM", violet) { task("Trimming...") {
@@ -263,11 +265,8 @@ class MainActivity : Activity() {
         custom.isClickable = true
         custom.setOnClickListener { editPaths() }
         setContentView(ScrollView(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(bg, pick("#17112E", "#E0F2FE"))); fitsSystemWindows = true; addView(root) })
+                intArrayOf(bg, navColor)); fitsSystemWindows = true; addView(root) })
     }
-
-    private val scanColor get() = pick("#60A5FA", "#1D4ED8")
-    private val cleanColor get() = pick("#F87171", "#DC2626")
 
     private fun confirmReboot() {
         AlertDialog.Builder(this)
@@ -294,7 +293,6 @@ class MainActivity : Activity() {
         getPreferences(MODE_PRIVATE).edit().putString("customPaths", array.toString()).apply()
     }
 
-    /** After a scan: every saved path with its size and a tick to include it. */
     private fun showCustomSizes() {
         customList.removeAllViews()
         if (customSizes.isEmpty()) return
@@ -317,7 +315,6 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Cache found = built-in cache plus the ticked custom paths. */
     private fun updateTotal() {
         val base = baseKb ?: return
         val ticked = loadPaths().filter { it.enabled }.map { it.path }.toSet()
@@ -328,6 +325,7 @@ class MainActivity : Activity() {
 
     private fun editPaths() {
         if (buttons.any { !it.isEnabled }) return
+        val before = loadPaths()
         val dialog = Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar)
         val page = column().apply { setPadding(dp(18), dp(14), dp(18), dp(18)) }
         page.addView(label("Custom Paths", 22f, fg).apply { typeface = Typeface.DEFAULT_BOLD })
@@ -373,11 +371,11 @@ class MainActivity : Activity() {
             if (bad.isEmpty()) dialog.dismiss()
             else Toast.makeText(this, "Fix or delete the marked paths", Toast.LENGTH_LONG).show()
         }
-        // Valid entries are saved however the window is closed.
         dialog.setOnDismissListener {
-            savePaths(entries.filter { PathGuard.check(it.second.text.toString()) != null }
-                .map { CustomPath(it.second.text.toString().trim(), it.first.isChecked) })
-            scan()
+            val after = entries.filter { PathGuard.check(it.second.text.toString()) != null }
+                .map { CustomPath(it.second.text.toString().trim(), it.first.isChecked) }
+            savePaths(after)
+            if (after != before) scan()
         }
         dialog.setContentView(ScrollView(this).apply { setBackgroundColor(bg); fitsSystemWindows = true; addView(page) })
         dialog.show()
@@ -393,22 +391,31 @@ class MainActivity : Activity() {
         listOf(status, artSize).forEachIndexed { i, v -> v.text = old[i] }
     }
 
-    /** Global mount namespace, so other apps' folders are visible. */
     private val suArgs: List<String> by lazy {
         if (run(listOf("su", "-mm"), "id").second.contains("uid=0")) listOf("su", "-mm") else listOf("su")
     }
 
     private fun su(command: String) = run(suArgs, command)
 
-    /** Returns (success, output). */
     private fun run(args: List<String>, command: String): Pair<Boolean, String> = try {
         val p = ProcessBuilder(args).redirectErrorStream(true).start()
         p.outputStream.bufferedWriter().use { it.write("$command\nexit\n") }
-        val out = p.inputStream.bufferedReader().readText().trim()
-        Pair(p.waitFor() == 0, out)
+        val out = StringBuilder()
+        val reader = Thread {
+            try { p.inputStream.bufferedReader().use { r -> out.append(r.readText()) } } catch (_: Exception) {}
+        }
+        reader.isDaemon = true
+        reader.start()
+        val finished = p.waitFor(30, TimeUnit.SECONDS)
+        if (!finished) {
+            p.destroyForcibly()
+            reader.join(1000)
+            return Pair(false, "su timed out")
+        }
+        reader.join(2000)
+        Pair(p.exitValue() == 0, out.toString().trim())
     } catch (e: Exception) { Pair(false, e.message ?: "su not found") }
 
-    /** Runs work off the UI thread; work returns the UI update. */
     private fun task(message: String, color: Int = scanColor, work: () -> (() -> Unit)) {
         status.text = message
         buttons.forEach { it.isEnabled = false }
@@ -420,7 +427,10 @@ class MainActivity : Activity() {
         }
         Thread {
             val update = work()
-            runOnUiThread { ring.busy = false; update(); showCustomSizes(); buttons.forEach { it.isEnabled = true } }
+            runOnUiThread {
+                total.removeCallbacks(showFound)
+                ring.busy = false; update(); showCustomSizes(); buttons.forEach { it.isEnabled = true }
+            }
         }.start()
     }
 
@@ -434,7 +444,6 @@ class MainActivity : Activity() {
         return rootOk
     }
 
-    /** True when a built-in Cache Clean item already covers this path. */
     private fun covered(real: String): Boolean {
         val roots = cacheTargets.flatMap { it.paths }.filter { '*' !in it }
         val patterns = listOf(Regex("^/data/(data|user/0|user_de/0)/[^/]+/cache(/.*)?$"),
@@ -442,20 +451,17 @@ class MainActivity : Activity() {
         return roots.any { real == it || real.startsWith("$it/") || it.startsWith("$real/") } || patterns.any { it.matches(real) }
     }
 
-    /** Size of the ticked paths, counting a folder inside another ticked folder only once. */
     private fun countedKb(sizes: List<Pair<String, Long>>, ticked: Set<String>): Long {
         val on = sizes.filter { it.first in ticked && it.second >= 0 }
         fun norm(p: String) = PathGuard.check(p) ?: p
         return on.filter { a -> on.none { b -> b !== a && norm(a.first).startsWith(norm(b.first) + "/") } }.sumOf { it.second }
     }
 
-    /** Enabled custom paths, re-checked after resolving links on the device. */
     private fun activeCustom(): List<Pair<String, String>> = loadPaths().filter { it.enabled }
         .mapNotNull { item -> resolve(item.path)?.let { item.path to it } }
         .filter { !covered(it.second) }.distinctBy { it.second }
         .let { list -> list.filter { a -> list.none { b -> b !== a && a.second.startsWith(b.second + "/") } } }
 
-    /** Real location of a custom path, or null if it points somewhere unsafe. */
     private fun resolve(path: String): String? {
         val safe = PathGuard.check(path) ?: return null
         val real = su("readlink -f ${PathGuard.quote(safe)} 2>/dev/null").second
@@ -466,11 +472,14 @@ class MainActivity : Activity() {
         su("du -sk ${PathGuard.quote(path)} 2>/dev/null | tail -n1").second.split(Regex("\\s+")).first().toLongOrNull() ?: 0L
 
     private fun cleanCustom(path: String): Boolean {
-        val q = PathGuard.quote(path)
-        return su("if [ -d $q ]; then rm -rf $q/* $q/.[!.]* $q/..?*; elif [ -f $q ]; then rm -f $q; fi").first
+        val safe = PathGuard.check(path) ?: return false
+        val q = PathGuard.quote(safe)
+        val command = "p=\$(readlink -f $q 2>/dev/null); p=\${p:-\$q}; " +
+            "if [ -d \"\$p\" ]; then rm -rf \"\$p\"/* \"\$p\"/.[!.]* \"\$p\"/..?*; " +
+            "elif [ -f \"\$p\" ]; then rm -f \"\$p\"; fi"
+        return su(command).first
     }
 
-    /** Measures sizes (background thread) and returns the UI update. */
     private fun measure(message: String, showTotal: Boolean = false): () -> Unit {
         val custom = loadPaths().map { item -> item.path to (resolve(item.path)?.let { if (covered(it)) -2L else customSize(it) } ?: -1L) }
         val base = cacheTargets.sumOf { size(it) }
@@ -497,15 +506,13 @@ class MainActivity : Activity() {
         if (!hasRoot()) ({ status.text = "Root not found. Grant root access to use CacheSweep." }) else measure("Scan complete")
     }
 
-    /** Deletes immediately, then rescans automatically. */
-    private fun clean(chosen: List<Target>) = task("Cleaning...", cleanColor) {
+    private fun clean(chosen: List<Target>, isCache: Boolean) = task("Cleaning...", cleanColor) {
         if (!hasRoot()) return@task ({ status.text = "Root not found. Grant root access to use CacheSweep." })
-        val isCache = chosen == cacheTargets
         val custom = if (isCache) activeCustom() else emptyList()
         fun used() = chosen.sumOf { size(it) } + custom.sumOf { customSize(it.second) }
         val before = used()
         val failed = chosen.filter { t -> !t.paths.map { su("rm -rf $it/* $it/.[!.]* $it/..?*").first }.all { it } }
-            .map { it.name } + custom.filter { !cleanCustom(it.second) }.map { it.first }
+            .map { it.name } + custom.filter { !cleanCustom(it.first) }.map { it.first }
         val freed = maxOf(0L, before - used())
         if (isCache) getPreferences(MODE_PRIVATE).edit().putLong("cacheFreedKb", lifetimeKb() + freed).apply()
         runOnUiThread { status.text = "Re-scanning..."; ring.busyColor = scanColor }
