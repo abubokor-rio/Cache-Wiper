@@ -197,7 +197,13 @@ class MainActivity : Activity() {
         window.statusBarColor = bg
         window.navigationBarColor = if (!dark && android.os.Build.VERSION.SDK_INT < 26) Color.BLACK else navColor
         val root = column().apply { setPadding(dp(18), dp(12), dp(18), dp(18)) }
-        val header = FrameLayout(this)
+
+        val hero = column().apply {
+            background = rounded(card, 24)
+            setPadding(dp(16), dp(14), dp(16), dp(16))
+        }
+
+        val heroHeader = FrameLayout(this)
         val toggle = Button(this).apply {
             text = if (dark) "\u2600" else "\u263E"; textSize = 18f; setTextColor(fg)
             contentDescription = "Switch light or dark mode"
@@ -206,9 +212,6 @@ class MainActivity : Activity() {
             setOnClickListener { toggleTheme() }
         }
         buttons.add(toggle)
-        header.addView(label("CacheSweep", 22f, fg).apply { typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER },
-            FrameLayout.LayoutParams(-1, dp(38)))
-        header.addView(toggle, FrameLayout.LayoutParams(dp(38), dp(38), Gravity.START))
         val reboot = Button(this).apply {
             text = ""; foreground = PowerIcon(warn)
             contentDescription = "Reboot phone"
@@ -217,10 +220,19 @@ class MainActivity : Activity() {
             setOnClickListener { confirmReboot() }
         }
         buttons.add(reboot)
-        header.addView(reboot, FrameLayout.LayoutParams(dp(38), dp(38), Gravity.END))
-        root.addView(header)
+        heroHeader.addView(label("CacheSweep", 22f, fg).apply {
+            typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER_VERTICAL
+        }, FrameLayout.LayoutParams(-1, dp(38)))
+        heroHeader.addView(toggle, FrameLayout.LayoutParams(dp(38), dp(38), Gravity.END).apply {
+            rightMargin = dp(46)
+        })
+        heroHeader.addView(reboot, FrameLayout.LayoutParams(dp(38), dp(38), Gravity.END))
+        hero.addView(heroHeader)
 
-        val meter = FrameLayout(this)
+        val meter = FrameLayout(this).apply {
+            isClickable = true
+            setOnClickListener { if (!ring.busy) scan() }
+        }
         ring = RingView(this, ringTrack, accent)
         meter.addView(ring, FrameLayout.LayoutParams(-1, -1))
         val inner = column().apply { gravity = Gravity.CENTER }
@@ -230,7 +242,10 @@ class MainActivity : Activity() {
         inner.addView(caption)
         showFound.run()
         meter.addView(inner, FrameLayout.LayoutParams(-1, -1))
-        root.addView(meter, LinearLayout.LayoutParams(dp(150), dp(150)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(14) })
+        hero.addView(meter, LinearLayout.LayoutParams(dp(150), dp(150)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(6)
+        })
+
         status = label("", 13f, muted).apply {
             gravity = Gravity.CENTER; background = rounded(card, 14); setPadding(dp(14), dp(6), dp(14), dp(6))
             visibility = View.GONE
@@ -242,8 +257,11 @@ class MainActivity : Activity() {
                 }
             })
         }
-        root.addView(status, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(10) })
-        button(root, "Scan", scanBtnColor, scanBtnEndColor) { scan() }
+        hero.addView(status, LinearLayout.LayoutParams(-2, -2).apply {
+            gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(10)
+        })
+
+        root.addView(hero, spaced())
 
         val cache = section(root, "Cache Clean", "App cache, logs, reports and other junk")
         customList = column()
@@ -397,26 +415,26 @@ class MainActivity : Activity() {
 
     private fun su(command: String) = run(suArgs, command)
 
-     private fun run(args: List<String>, command: String): Pair<Boolean, String> {
-    return try {
-        val p = ProcessBuilder(args).redirectErrorStream(true).start()
-        p.outputStream.bufferedWriter().use { it.write("$command\nexit\n") }
-        val out = StringBuilder()
-        val reader = Thread {
-            try { p.inputStream.bufferedReader().use { r -> out.append(r.readText()) } } catch (_: Exception) {}
-        }
-        reader.isDaemon = true
-        reader.start()
-        val finished = p.waitFor(30, TimeUnit.SECONDS)
-        if (!finished) {
-            p.destroyForcibly()
-            reader.join(1000)
-            return Pair(false, "su timed out")
-        }
-        reader.join(2000)
-        Pair(p.exitValue() == 0, out.toString().trim())
-    } catch (e: Exception) { Pair(false, e.message ?: "su not found") }
-     }
+    private fun run(args: List<String>, command: String): Pair<Boolean, String> {
+        return try {
+            val p = ProcessBuilder(args).redirectErrorStream(true).start()
+            p.outputStream.bufferedWriter().use { it.write("$command\nexit\n") }
+            val out = StringBuilder()
+            val reader = Thread {
+                try { p.inputStream.bufferedReader().use { r -> out.append(r.readText()) } } catch (_: Exception) {}
+            }
+            reader.isDaemon = true
+            reader.start()
+            val finished = p.waitFor(30, TimeUnit.SECONDS)
+            if (!finished) {
+                p.destroyForcibly()
+                reader.join(1000)
+                return Pair(false, "su timed out")
+            }
+            reader.join(2000)
+            Pair(p.exitValue() == 0, out.toString().trim())
+        } catch (e: Exception) { Pair(false, e.message ?: "su not found") }
+    }
 
     private fun task(message: String, color: Int = scanColor, work: () -> (() -> Unit)) {
         status.text = message
