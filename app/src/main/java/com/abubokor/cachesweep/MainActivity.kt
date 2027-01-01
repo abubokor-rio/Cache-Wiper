@@ -15,7 +15,6 @@ import android.view.View
 import android.os.Bundle
 import android.os.SystemClock
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.PixelFormat
@@ -25,15 +24,15 @@ import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.widget.*
 
+/** Paths are fixed constants; user input never reaches the root shell. */
 data class Target(val name: String, val paths: List<String>)
 
+/** Meter ring: a smooth arc travels around it while a task is running. */
 class RingView(context: Context, private val track: Int, private val color: Int) : View(context) {
     var busy = false
         set(value) { field = value; invalidate() }
     var busyColor = color
-    var iconColor = color
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
-    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
     private val box = RectF()
 
     override fun onDraw(canvas: Canvas) {
@@ -47,24 +46,10 @@ class RingView(context: Context, private val track: Int, private val color: Int)
             canvas.drawArc(box, (SystemClock.uptimeMillis() % 1100) * 360f / 1100, 90f, false, paint)
             postInvalidateOnAnimation()
         }
-        val cx = width / 2f
-        val cy = height / 2f
-        val r = width * 0.09f
-        iconPaint.strokeWidth = width * 0.018f
-        iconPaint.color = iconColor
-        if (busy) {
-            iconPaint.style = Paint.Style.STROKE
-            val a = (SystemClock.uptimeMillis() % 1100) * 360f / 1100
-            canvas.drawArc(RectF(cx - r, cy - r, cx + r, cy + r), a, 270f, false, iconPaint)
-        } else {
-            iconPaint.style = Paint.Style.STROKE
-            canvas.drawCircle(cx, cy, r, iconPaint)
-            iconPaint.style = Paint.Style.FILL
-            canvas.drawCircle(cx, cy, r * 0.35f, iconPaint)
-        }
     }
 }
 
+/** Power symbol drawn in code, so it does not depend on device fonts. */
 class PowerIcon(color: Int) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         this.color = color; style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND
@@ -88,30 +73,105 @@ class PowerIcon(color: Int) : Drawable() {
 
 data class CustomPath(val path: String, val enabled: Boolean)
 
-object PathGuard {
-    private const val SHARED = "/data/media/0"
-    private val sharedAliases = listOf("/sdcard", "/storage/emulated/0", "/storage/self/primary", "/mnt/sdcard")
-    private val blockedTrees = listOf("/system", "/system_ext", "/vendor", "/product", "/odm", "/apex", "/proc",
-        "/sys", "/dev", "/data/system", "/data/system_ce", "/data/system_de", "/data/misc", "/data/adb", "/data/app")
-    private val blockedExact = setOf("/data/data", "/data/user", "/data/user/0", "/data/user_de", "/data/user_de/0",
-        "/data/media", "/data/local", "/storage/emulated", "/storage/self", "/mnt/media_rw", SHARED) +
-        listOf("Android", "Android/data", "Android/obb", "Android/media", "DCIM", "DCIM/Camera", "Pictures",
-            "Download", "Documents", "Movies", "Music").map { "$SHARED/$it" }
+private data class CustomProbe(
+    val inputPath: String,
+    val canonicalPath: String?,
+    val sizeKb: Long,
+    val internalCacheOverlapKb: Long = 0L,
+    val externalCacheOverlapKb: Long = 0L,
+    val blocked: Boolean = false,
+    val missing: Boolean = false,
+)
 
+/**
+ * Simple allow-list safety policy for user-supplied paths.
+ * A path must be absolute, normalized, have no wildcards/control chars, not be a
+ * whole storage volume root, and sit inside shared/removable storage or one app's
+ * data folder. The typed path and the on-device resolved (symlink) target are both
+ * checked before anything is measured or cleared.
+ */
+object PathGuard {
+    private const val SHARED_ROOT = "/data/media/0"
+    private const val MEDIA_ROOT = "/data/media"
+    private const val SDCARD_ALIAS = "/sdcard"
+    private const val SELF_PRIMARY_ALIAS = "/storage/self/primary"
+    private val storageUserAliasPrefixes = listOf("/storage/emulated/", "/storage/self/")
+    private val forbiddenCharacters = setOf('*', '?', '[', ']')
+
+    private val allowedRoots = listOf(
+        Regex("^/data/data/[^/]+(?:/.*)?$"),
+        Regex("^/data/user/0/[^/]+(?:/.*)?$"),
+        Regex("^/data/user_de/0/[^/]+(?:/.*)?$"),
+        Regex("^/data/media/[0-9]+/.+"),
+        Regex("^/storage/[^/]+/.+"),
+        Regex("^/mnt/media_rw/[^/]+/.+"),
+    )
+
+    /** Returns the cleaned-up canonical path, or null if it is unsafe. */
     fun check(input: String): String? {
         val raw = input.trim()
-        if (!raw.startsWith("/") || raw.any { it in "*?[]\n\r" }) return null
-        val parts = raw.split("/").filter { it.isNotEmpty() }
-        if (parts.size < 2 || parts.any { it == "." || it == ".." }) return null
-        var path = "/" + parts.joinToString("/")
-        sharedAliases.firstOrNull { path == it || path.startsWith("$it/") }?.let { path = SHARED + path.removePrefix(it) }
-        if (path in blockedExact || blockedTrees.any { path == it || path.startsWith("$it/") }) return null
-        if (parts.size == 2 && parts[0] == "storage") return null
-        if (parts.size == 3 && path.startsWith("/mnt/media_rw/")) return null
+        if (raw.isEmpty() || !raw.startsWith("/") || raw.any { it in forbiddenCharacters }) return null
+        if (raw.any { it.code < 0x20 || it.code == 0x7F }) return null
+
+        val pieces = raw.split('/').filter { it.isNotEmpty() }
+        if (pieces.size < 2 || pieces.any { it == "." || it == ".." }) return null
+
+        val typedPath = "/" + pieces.joinToString("/")
+        val path = canonicalizeStorageAlias(typedPath)
+        val lowerPath = path.lowercase()
+        val lowerPieces = lowerPath.split('/').filter { it.isNotEmpty() }
+
+        if (isUnder(lowerPath, "/storage/emulated") || isUnder(lowerPath, "/storage/self")) return null
+        if (isVolumeRoot(lowerPieces)) return null
+        if (allowedRoots.none { it.matches(lowerPath) }) return null
         return path
     }
 
+    /** Maps /data/media/0/... to /storage/emulated/0/... for display only. */
+    fun toDisplayPath(path: String): String = when {
+        path == SHARED_ROOT -> "/storage/emulated/0"
+        path.startsWith("$SHARED_ROOT/") -> "/storage/emulated/0" + path.removePrefix(SHARED_ROOT)
+        else -> path
+    }
+
     fun quote(path: String) = "'" + path.replace("'", "'\\''") + "'"
+
+    private fun isUnder(path: String, root: String): Boolean = path == root || path.startsWith("$root/")
+
+    private fun canonicalizeStorageAlias(path: String): String {
+        val lower = path.lowercase()
+        if (isUnder(lower, SDCARD_ALIAS)) return SHARED_ROOT + path.substring(SDCARD_ALIAS.length)
+        if (isUnder(lower, SELF_PRIMARY_ALIAS)) return SHARED_ROOT + path.substring(SELF_PRIMARY_ALIAS.length)
+        for (prefix in storageUserAliasPrefixes) {
+            if (!lower.startsWith(prefix)) continue
+            val originalTail = path.substring(prefix.length)
+            val separator = originalTail.indexOf('/')
+            val user = if (separator >= 0) originalTail.substring(0, separator) else originalTail
+            if (user.isNotEmpty() && user.all { it in '0'..'9' }) {
+                val rest = if (separator >= 0) originalTail.substring(separator) else ""
+                return "$MEDIA_ROOT/$user$rest"
+            }
+        }
+        return path
+    }
+
+    private fun isVolumeRoot(lowerPieces: List<String>): Boolean {
+        if (lowerPieces.size == 2) {
+            if (lowerPieces[0] == "storage") return true
+            if (lowerPieces[0] == "mnt" && lowerPieces[1] == "media_rw") return true
+            return false
+        }
+        if (lowerPieces.size != 3) return false
+        val first = lowerPieces[0]
+        val second = lowerPieces[1]
+        val third = lowerPieces[2]
+        return when {
+            first == "data" && second == "media" && third.all { it in '0'..'9' } -> true
+            first == "storage" && second in setOf("emulated", "self") -> true
+            first == "mnt" && second == "media_rw" -> true
+            else -> false
+        }
+    }
 }
 
 class MainActivity : Activity() {
@@ -137,7 +197,7 @@ class MainActivity : Activity() {
     private lateinit var customList: LinearLayout
     private var foundText = "--"
     private var baseKb: Long? = null
-    private var customSizes = listOf<Pair<String, Long>>()
+    private var customProbes = listOf<CustomProbe>()
     private val showFound = Runnable {
         if (baseKb == null) { total.text = format(lifetimeKb()); caption.text = "total cleaned" }
         else { total.text = foundText; caption.text = "cache found" }
@@ -145,27 +205,19 @@ class MainActivity : Activity() {
     private var dark = true
     private lateinit var artSize: TextView
 
-    private fun pickRes(nightId: Int, dayId: Int) = resources.getColor(if (dark) nightId else dayId)
-    private val bg get() = pickRes(R.color.dark_bg, R.color.light_bg)
-    private val card get() = pickRes(R.color.dark_card, R.color.light_card)
-    private val fg get() = pickRes(R.color.dark_fg, R.color.light_fg)
-    private val accent get() = pickRes(R.color.dark_accent, R.color.light_accent)
-    private val muted get() = pickRes(R.color.dark_muted, R.color.light_muted)
-    private val warn get() = pickRes(R.color.dark_warn, R.color.light_warn)
-    private val violet get() = pickRes(R.color.dark_violet, R.color.light_violet)
-    private val onButton get() = pickRes(R.color.dark_on_button, R.color.light_on_button)
-    private val strokeColor get() = pickRes(R.color.dark_stroke, R.color.light_stroke)
-    private val ringTrack get() = pickRes(R.color.dark_ring_track, R.color.light_ring_track)
-    private val navColor get() = pickRes(R.color.dark_nav, R.color.light_nav)
-    private val scanColor get() = pickRes(R.color.dark_scan, R.color.light_scan)
-    private val cleanColor get() = pickRes(R.color.dark_clean, R.color.light_clean)
-    private val scanEndColor get() = pickRes(R.color.dark_scan_end, R.color.light_scan_end)
-    private val scanBtnColor get() = pickRes(R.color.dark_scan_btn, R.color.light_scan_btn)
-    private val scanBtnEndColor get() = pickRes(R.color.dark_scan_btn_end, R.color.light_scan_btn_end)
+    private fun pick(night: String, day: String) = Color.parseColor(if (dark) night else day)
+    private val bg get() = pick("#0C0A1D", "#F5F3FF")
+    private val card get() = pick("#1B1735", "#FFFFFF")
+    private val fg get() = pick("#F5F3FF", "#1E1B4B")
+    private val accent get() = pick("#22D3EE", "#7C3AED")
+    private val muted get() = pick("#A5A1C8", "#625D84")
+    private val warn get() = pick("#FB7185", "#BE123C")
+    private val violet get() = pick("#C4B5FD", "#4F46E5")
+    private val onButton get() = pick("#0C0A1D", "#FFFFFF")
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun rounded(color: Int, radius: Int = 18) = GradientDrawable().apply {
-        setColor(color); cornerRadius = dp(radius).toFloat(); setStroke(dp(1), strokeColor)
+        setColor(color); cornerRadius = dp(radius).toFloat(); setStroke(dp(1), pick("#332C5E", "#DDD6FE"))
     }
     private fun spaced(top: Int = 10) = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(top) }
     private fun label(value: String, sp: Float, color: Int) = TextView(this).apply { text = value; textSize = sp; setTextColor(color) }
@@ -178,7 +230,7 @@ class MainActivity : Activity() {
         val b = Button(this).apply {
             text = name; isAllCaps = false; textSize = 14f; setTextColor(onButton); typeface = Typeface.DEFAULT_BOLD
             background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(color, end ?: blend(color, scanEndColor))
+                intArrayOf(color, end ?: blend(color, pick("#818CF8", "#2563EB")))
             ).apply { cornerRadius = dp(20).toFloat() }
             stateListAnimator = null; setOnClickListener { action() }
         }
@@ -212,62 +264,46 @@ class MainActivity : Activity() {
         window.decorView.systemUiVisibility = if (dark) 0 else
             View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         window.statusBarColor = bg
-        window.navigationBarColor = if (!dark && android.os.Build.VERSION.SDK_INT < 26) Color.BLACK else navColor
+        window.navigationBarColor = if (!dark && android.os.Build.VERSION.SDK_INT < 26) Color.BLACK else pick("#17112E", "#E0F2FE")
         val root = column().apply { setPadding(dp(18), dp(12), dp(18), dp(18)) }
-
-        val hero = column().apply {
-            background = rounded(card, 20)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-        }
-
-        val heroHeader = FrameLayout(this)
-        heroHeader.minimumHeight = dp(32)
+        val header = FrameLayout(this)
         val toggle = Button(this).apply {
-            text = if (dark) "\u2600" else "\u263E"; textSize = 15f; setTextColor(fg)
+            text = if (dark) "\u2600" else "\u263E"; textSize = 18f; setTextColor(fg)
             contentDescription = "Switch light or dark mode"
-            background = rounded(card, 16); stateListAnimator = null
+            background = rounded(card, 19); stateListAnimator = null
             minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0; setPadding(0, 0, 0, 0)
             setOnClickListener { toggleTheme() }
         }
         buttons.add(toggle)
+        header.addView(label("CacheSweep", 22f, fg).apply { typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER },
+            FrameLayout.LayoutParams(-1, dp(38)))
+        header.addView(toggle, FrameLayout.LayoutParams(dp(38), dp(38), Gravity.START))
         val reboot = Button(this).apply {
             text = ""; foreground = PowerIcon(warn)
             contentDescription = "Reboot phone"
-            background = rounded(card, 16); stateListAnimator = null
+            background = rounded(card, 19); stateListAnimator = null
             minWidth = 0; minimumWidth = 0; minHeight = 0; minimumHeight = 0; setPadding(0, 0, 0, 0)
             setOnClickListener { confirmReboot() }
         }
         buttons.add(reboot)
-        heroHeader.addView(label("CacheSweep", 18f, fg).apply {
-            typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER_VERTICAL
-        }, FrameLayout.LayoutParams(-1, dp(32)))
-        heroHeader.addView(toggle, FrameLayout.LayoutParams(dp(32), dp(32), Gravity.END).apply {
-            rightMargin = dp(38)
-        })
-        heroHeader.addView(reboot, FrameLayout.LayoutParams(dp(32), dp(32), Gravity.END))
-        hero.addView(heroHeader)
+        header.addView(reboot, FrameLayout.LayoutParams(dp(38), dp(38), Gravity.END))
+        root.addView(header)
 
-        val meter = FrameLayout(this).apply {
-            isClickable = true
-            setOnClickListener { if (!ring.busy) scan() }
-        }
-        ring = RingView(this, ringTrack, accent)
-        ring.iconColor = fg
+        val meter = FrameLayout(this)
+        ring = RingView(this, pick("#2A2256", "#DDD6FE"), accent)
         meter.addView(ring, FrameLayout.LayoutParams(-1, -1))
         val inner = column().apply { gravity = Gravity.CENTER }
-        total = label("--", 24f, fg).apply { gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD }
+        total = label("--", 28f, fg).apply { gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD }
         inner.addView(total)
-        caption = label("cache found", 11f, muted).apply { gravity = Gravity.CENTER }
+        caption = label("cache found", 12f, muted).apply { gravity = Gravity.CENTER }
         inner.addView(caption)
         showFound.run()
         meter.addView(inner, FrameLayout.LayoutParams(-1, -1))
-        hero.addView(meter, LinearLayout.LayoutParams(dp(120), dp(120)).apply {
-            gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(2)
-        })
-
-        status = label("", 12f, muted).apply {
-            gravity = Gravity.CENTER; background = rounded(card, 12); setPadding(dp(12), dp(4), dp(12), dp(4))
+        root.addView(meter, LinearLayout.LayoutParams(dp(150), dp(150)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(14) })
+        status = label("", 13f, muted).apply {
+            gravity = Gravity.CENTER; background = rounded(card, 14); setPadding(dp(14), dp(6), dp(14), dp(6))
             visibility = View.GONE
+            // The chip only shows while it has a message.
             addTextChangedListener(object : android.text.TextWatcher {
                 override fun beforeTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun onTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -276,22 +312,19 @@ class MainActivity : Activity() {
                 }
             })
         }
-        hero.addView(status, LinearLayout.LayoutParams(-2, -2).apply {
-            gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(4)
-        })
-
-        root.addView(hero, spaced())
+        root.addView(status, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(10) })
+        button(root, "Scan", pick("#34D399", "#059669"), pick("#10B981", "#047857")) { scan() }
 
         val cache = section(root, "Cache Clean", "App cache, logs, reports and other junk")
         customList = column()
         cache.addView(customList)
         showCustomSizes()
-        button(cache, "Clean cache", accent) { clean(cacheTargets, isCache = true) }
+        button(cache, "Clean cache", accent) { clean(cacheTargets) }
 
         val dalvik = section(root, art.name, "Reboot after cleaning. Next boot may be slow.")
         artSize = label("", 13f, fg)
         dalvik.addView(artSize, spaced(8))
-        button(dalvik, "Clean ART/Dalvik", warn) { clean(listOf(art), isCache = false) }
+        button(dalvik, "Clean ART/Dalvik", warn) { clean(listOf(art)) }
 
         val trim = section(root, "FSTRIM", "Trims unused storage blocks")
         button(trim, "Run FSTRIM", violet) { task("Trimming...") {
@@ -302,8 +335,11 @@ class MainActivity : Activity() {
         custom.isClickable = true
         custom.setOnClickListener { editPaths() }
         setContentView(ScrollView(this).apply { background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(bg, navColor)); fitsSystemWindows = true; addView(root) })
+                intArrayOf(bg, pick("#17112E", "#E0F2FE"))); fitsSystemWindows = true; addView(root) })
     }
+
+    private val scanColor get() = pick("#60A5FA", "#1D4ED8")
+    private val cleanColor get() = pick("#F87171", "#DC2626")
 
     private fun confirmReboot() {
         AlertDialog.Builder(this)
@@ -321,48 +357,67 @@ class MainActivity : Activity() {
 
     private fun loadPaths(): List<CustomPath> = try {
         val array = JSONArray(getPreferences(MODE_PRIVATE).getString("customPaths", "[]"))
-        (0 until array.length()).map { array.getJSONObject(it) }.map { CustomPath(it.getString("path"), it.getBoolean("on")) }
+        val seen = linkedSetOf<String>()
+        (0 until array.length()).mapNotNull { index ->
+            val item = array.getJSONObject(index)
+            val path = PathGuard.check(item.getString("path")) ?: return@mapNotNull null
+            if (!seen.add(path)) null else CustomPath(path, item.getBoolean("on"))
+        }
     } catch (e: Exception) { emptyList() }
 
     private fun savePaths(list: List<CustomPath>) {
+        val seen = linkedSetOf<String>()
+        val clean = list.mapNotNull { item ->
+            val path = PathGuard.check(item.path) ?: return@mapNotNull null
+            if (!seen.add(path)) null else CustomPath(path, item.enabled)
+        }
         val array = JSONArray()
-        list.forEach { array.put(JSONObject().put("path", it.path).put("on", it.enabled)) }
+        clean.forEach { array.put(JSONObject().put("path", it.path).put("on", it.enabled)) }
         getPreferences(MODE_PRIVATE).edit().putString("customPaths", array.toString()).apply()
     }
 
+    /** After a scan: every saved path with its size and a tick to include it. */
     private fun showCustomSizes() {
         customList.removeAllViews()
-        if (customSizes.isEmpty()) return
+        if (customProbes.isEmpty()) return
         val saved = loadPaths()
         customList.addView(label("Custom paths", 13f, muted), spaced(8))
-        customSizes.forEach { (path, kb) ->
-            val item = saved.firstOrNull { it.path == path } ?: return@forEach
+        customProbes.forEach { probe ->
+            val item = saved.firstOrNull { it.path == probe.inputPath } ?: return@forEach
             val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
             val box = CheckBox(this).apply {
-                text = path; textSize = 12f; setTextColor(fg); isChecked = item.enabled
+                text = PathGuard.toDisplayPath(probe.inputPath)
+                textSize = 12f; setTextColor(fg); isChecked = item.enabled
                 buttonTintList = ColorStateList.valueOf(accent)
                 setOnCheckedChangeListener { _, on ->
-                    savePaths(loadPaths().map { if (it.path == path) it.copy(enabled = on) else it })
+                    savePaths(loadPaths().map { if (it.path == probe.inputPath) it.copy(enabled = on) else it })
                     updateTotal()
                 }
             }
             row.addView(box, LinearLayout.LayoutParams(0, -2, 1f))
-            row.addView(label(when { kb == -1L -> "Blocked"; kb == -2L -> "Already counted"; else -> format(kb) }, 12f, fg).apply { setPadding(dp(8), 0, 0, 0) })
+            row.addView(label(statusText(probe), 12f, fg).apply { setPadding(dp(8), 0, 0, 0) })
             customList.addView(row, spaced(4))
         }
     }
 
+    private fun statusText(probe: CustomProbe): String = when {
+        probe.blocked -> "Blocked"
+        probe.missing -> "Not found"
+        probe.canonicalPath != null && covered(probe.canonicalPath) -> "Already counted"
+        else -> format(probe.sizeKb)
+    }
+
+    /** Cache found = built-in cache plus the ticked custom paths (minus overlap). */
     private fun updateTotal() {
         val base = baseKb ?: return
         val ticked = loadPaths().filter { it.enabled }.map { it.path }.toSet()
-        foundText = format(base + countedKb(customSizes, ticked))
+        foundText = format(base + countedKb(customProbes, ticked))
         total.removeCallbacks(showFound)
         showFound.run()
     }
 
     private fun editPaths() {
         if (buttons.any { !it.isEnabled }) return
-        val before = loadPaths()
         val dialog = Dialog(this, android.R.style.Theme_DeviceDefault_NoActionBar)
         val page = column().apply { setPadding(dp(18), dp(14), dp(18), dp(18)) }
         page.addView(label("Custom Paths", 22f, fg).apply { typeface = Typeface.DEFAULT_BOLD })
@@ -377,7 +432,7 @@ class MainActivity : Activity() {
             }
             val box = CheckBox(this).apply { isChecked = item.enabled; buttonTintList = ColorStateList.valueOf(accent) }
             val input = EditText(this).apply {
-                setText(item.path); hint = "/sdcard/MyFolder/cache"; textSize = 13f
+                setText(PathGuard.toDisplayPath(item.path)); hint = "/sdcard/MyFolder/cache"; textSize = 13f
                 setTextColor(fg); setHintTextColor(muted); backgroundTintList = ColorStateList.valueOf(accent)
                 inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             }
@@ -393,7 +448,8 @@ class MainActivity : Activity() {
             rows.addView(row, spaced(8))
         }
 
-        loadPaths().forEach { addRow(it) }
+        val original = loadPaths()
+        original.forEach { addRow(it) }
         if (entries.isEmpty()) addRow(CustomPath("", true))
 
         fun action(name: String, color: Int, onTap: () -> Unit) = Button(this).apply {
@@ -408,11 +464,16 @@ class MainActivity : Activity() {
             if (bad.isEmpty()) dialog.dismiss()
             else Toast.makeText(this, "Fix or delete the marked paths", Toast.LENGTH_LONG).show()
         }
+        // Save only when something actually changed, then rescan.
         dialog.setOnDismissListener {
-            val after = entries.filter { PathGuard.check(it.second.text.toString()) != null }
-                .map { CustomPath(it.second.text.toString().trim(), it.first.isChecked) }
-            savePaths(after)
-            if (after != before) scan()
+            val newList = entries.mapNotNull {
+                val path = PathGuard.check(it.second.text.toString()) ?: return@mapNotNull null
+                CustomPath(path, it.first.isChecked)
+            }.distinctBy { it.path }
+            if (newList != original) {
+                savePaths(newList)
+                scan()
+            }
         }
         dialog.setContentView(ScrollView(this).apply { setBackgroundColor(bg); fitsSystemWindows = true; addView(page) })
         dialog.show()
@@ -428,33 +489,22 @@ class MainActivity : Activity() {
         listOf(status, artSize).forEachIndexed { i, v -> v.text = old[i] }
     }
 
+    /** Global mount namespace, so other apps' folders are visible. */
     private val suArgs: List<String> by lazy {
         if (run(listOf("su", "-mm"), "id").second.contains("uid=0")) listOf("su", "-mm") else listOf("su")
     }
 
     private fun su(command: String) = run(suArgs, command)
 
-    private fun run(args: List<String>, command: String): Pair<Boolean, String> {
-        return try {
-            val p = ProcessBuilder(args).redirectErrorStream(true).start()
-            p.outputStream.bufferedWriter().use { it.write("$command\nexit\n") }
-            val out = StringBuilder()
-            val reader = Thread {
-                try { p.inputStream.bufferedReader().use { r -> out.append(r.readText()) } } catch (_: Exception) {}
-            }
-            reader.isDaemon = true
-            reader.start()
-            val finished = p.waitFor(30, TimeUnit.SECONDS)
-            if (!finished) {
-                p.destroyForcibly()
-                reader.join(1000)
-                return Pair(false, "su timed out")
-            }
-            reader.join(2000)
-            Pair(p.exitValue() == 0, out.toString().trim())
-        } catch (e: Exception) { Pair(false, e.message ?: "su not found") }
-    }
+    /** Returns (success, output). */
+    private fun run(args: List<String>, command: String): Pair<Boolean, String> = try {
+        val p = ProcessBuilder(args).redirectErrorStream(true).start()
+        p.outputStream.bufferedWriter().use { it.write("$command\nexit\n") }
+        val out = p.inputStream.bufferedReader().readText().trim()
+        Pair(p.waitFor() == 0, out)
+    } catch (e: Exception) { Pair(false, e.message ?: "su not found") }
 
+    /** Runs work off the UI thread; work returns the UI update. */
     private fun task(message: String, color: Int = scanColor, work: () -> (() -> Unit)) {
         status.text = message
         buttons.forEach { it.isEnabled = false }
@@ -466,61 +516,134 @@ class MainActivity : Activity() {
         }
         Thread {
             val update = work()
-            runOnUiThread {
-                total.removeCallbacks(showFound)
-                ring.busy = false; update(); showCustomSizes(); buttons.forEach { it.isEnabled = true }
-            }
+            runOnUiThread { ring.busy = false; update(); showCustomSizes(); buttons.forEach { it.isEnabled = true } }
         }.start()
     }
 
-    private fun size(t: Target) =
-        su("du -csk ${t.paths.joinToString(" ")} 2>/dev/null | tail -n1").second.split(Regex("\\s+")).first().toLongOrNull() ?: 0L
+    private val duKb = """
+        du_kb() {
+          line=$(du -csk "$@" 2>/dev/null | tail -n 1)
+          value=${'$'}{line%%[!0-9]*}
+          echo "${'$'}{value:-0}"
+        }
+    """.trimIndent() + "\n"
+
+    private val clearFunction = """
+        clear_path() {
+          p="${'$'}1"
+          clear_rc=0
+          if [ -L "${'$'}p" ]; then
+            rm -f "${'$'}p" || clear_rc=1
+          elif [ -d "${'$'}p" ]; then
+            for e in "${'$'}p"/* "${'$'}p"/.[!.]* "${'$'}p"/..?*; do
+              [ -e "${'$'}e" ] || [ -L "${'$'}e" ] || continue
+              rm -rf "${'$'}e" || clear_rc=1
+            done
+          elif [ -f "${'$'}p" ]; then
+            rm -f "${'$'}p" || clear_rc=1
+          fi
+          return "${'$'}clear_rc"
+        }
+    """.trimIndent() + "\n"
+
+    private fun size(t: Target): Long =
+        su(duKb + "du_kb ${t.paths.joinToString(" ")}").second.lineSequence().lastOrNull { it.trim().isNotEmpty() }
+            ?.trim()?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
 
     @Volatile private var rootOk = false
 
     private fun hasRoot(): Boolean {
-        if (!rootOk) rootOk = su("id").second.contains("uid=0")
+        if (!rootOk) rootOk = su("id").second.lineSequence().any { it.trim() == "uid=0" || it.trim().contains("uid=0(") }
         return rootOk
     }
 
+    private val internalAppCache = Regex("^/data/(?:data|user/0|user_de/0)/[^/]+/cache(?:/.*)?$")
+    private val externalAppCache = Regex("^/data/media/0/Android/data/[^/]+/cache(?:/.*)?$")
+
+    /** True when a built-in Cache Clean item already covers this canonical path. */
     private fun covered(real: String): Boolean {
         val roots = cacheTargets.flatMap { it.paths }.filter { '*' !in it }
-        val patterns = listOf(Regex("^/data/(data|user/0|user_de/0)/[^/]+/cache(/.*)?$"),
-            Regex("^/data/media/0/Android/data/[^/]+/cache(/.*)?$"))
-        return roots.any { real == it || real.startsWith("$it/") || it.startsWith("$real/") } || patterns.any { it.matches(real) }
+        val overlapsStaticRoot = roots.any { real == it || real.startsWith("$it/") || it.startsWith("$real/") }
+        return overlapsStaticRoot || internalAppCache.matches(real) || externalAppCache.matches(real)
     }
 
-    private fun countedKb(sizes: List<Pair<String, Long>>, ticked: Set<String>): Long {
-        val on = sizes.filter { it.first in ticked && it.second >= 0 }
-        fun norm(p: String) = PathGuard.check(p) ?: p
-        return on.filter { a -> on.none { b -> b !== a && norm(a.first).startsWith(norm(b.first) + "/") } }.sumOf { it.second }
+    /** Probe a custom path on device: validates typed+resolved path and measures size/overlap. */
+    private fun probeCustom(entry: CustomPath): CustomProbe {
+        val typed = PathGuard.check(entry.path) ?: return CustomProbe(entry.path, null, 0L, blocked = true)
+        val q = PathGuard.quote(typed)
+        val script = buildString {
+            append(duKb)
+            append("p=$q\n")
+            append("if [ -e \"\$p\" ] || [ -L \"\$p\" ]; then ex=1; else ex=0; fi\n")
+            append("real=\$(readlink -f \"\$p\" 2>/dev/null)\n")
+            // If readlink -f is unavailable, fall back to the typed path.
+            append("if [ -z \"\$real\" ]; then real=\"\$p\"; fi\n")
+            append("v=0; io=0; eo=0\n")
+            append("if [ \"\$ex\" = \"1\" ]; then\n")
+            append("  v=\$(du_kb \"\$real\")\n")
+            append("  case \"\$real\" in\n")
+            append("    /data/data/*/*|/data/user/0/*/*|/data/user_de/0/*/*) ;;\n")
+            append("    /data/data/*|/data/user/0/*|/data/user_de/0/*) io=\$(du_kb \"\$real/cache\") ;;\n")
+            append("  esac\n")
+            append("  case \"\$real\" in\n")
+            append("    /data/media/0/Android/data/*/*|/storage/emulated/0/Android/data/*/*|/storage/self/primary/Android/data/*/*|/sdcard/Android/data/*/*) ;;\n")
+            append("    /data/media/0/Android/data/*|/storage/emulated/0/Android/data/*|/storage/self/primary/Android/data/*|/sdcard/Android/data/*) eo=\$(du_kb \"\$real/cache\") ;;\n")
+            append("  esac\n")
+            append("fi\n")
+            append("echo \"__CS__ \$ex \$v \$io \$eo \$real\"\n")
+        }
+        val out = su(script).second
+        val line = out.lineSequence().map { it.trim() }.firstOrNull { it.startsWith("__CS__ ") } ?: ""
+        val parts = line.split(' ', limit = 6)
+        if (parts.size < 6) return CustomProbe(entry.path, typed, 0L, missing = true)
+        val exists = parts[1] == "1"
+        val size = parts[2].toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+        val io = parts[3].toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+        val eo = parts[4].toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+        val realRaw = parts[5]
+        val resolved = when {
+            realRaw == "__CS_UNSAFE__" -> null
+            realRaw != realRaw.trim() -> null
+            realRaw.startsWith("/") -> PathGuard.check(realRaw)
+            else -> null
+        }
+        if (resolved == null) return CustomProbe(entry.path, null, 0L, blocked = true)
+        if (!exists) return CustomProbe(entry.path, resolved, 0L, missing = true)
+        return CustomProbe(entry.path, resolved, size, io, eo)
     }
 
-    private fun activeCustom(): List<Pair<String, String>> = loadPaths().filter { it.enabled }
-        .mapNotNull { item -> resolve(item.path)?.let { item.path to it } }
-        .filter { !covered(it.second) }.distinctBy { it.second }
-        .let { list -> list.filter { a -> list.none { b -> b !== a && a.second.startsWith(b.second + "/") } } }
-
-    private fun resolve(path: String): String? {
-        val safe = PathGuard.check(path) ?: return null
-        val real = su("readlink -f ${PathGuard.quote(safe)} 2>/dev/null").second
-        return if (real.isEmpty()) safe else PathGuard.check(real)
+    /** Effective counted KB for a measured, non-covered custom path (subtracts selected-cache overlap). */
+    private fun effectiveKb(probe: CustomProbe): Long {
+        if (probe.blocked || probe.missing || probe.canonicalPath == null) return 0L
+        if (covered(probe.canonicalPath)) return 0L
+        val overlap = probe.internalCacheOverlapKb + probe.externalCacheOverlapKb
+        return (probe.sizeKb - overlap).coerceAtLeast(0L)
     }
 
-    private fun customSize(path: String) =
-        su("du -sk ${PathGuard.quote(path)} 2>/dev/null | tail -n1").second.split(Regex("\\s+")).first().toLongOrNull() ?: 0L
-
-    private fun cleanCustom(path: String): Boolean {
-        val safe = PathGuard.check(path) ?: return false
-        val q = PathGuard.quote(safe)
-        val command = "p=\$(readlink -f $q 2>/dev/null); p=\${p:-\$q}; " +
-            "if [ -d \"\$p\" ]; then rm -rf \"\$p\"/* \"\$p\"/.[!.]* \"\$p\"/..?*; " +
-            "elif [ -f \"\$p\" ]; then rm -f \"\$p\"; fi"
-        return su(command).first
+    /** Size of the ticked paths, counting a folder inside another ticked folder only once. */
+    private fun countedKb(probes: List<CustomProbe>, ticked: Set<String>): Long {
+        val on = probes.filter { it.inputPath in ticked && !it.blocked && !it.missing && it.canonicalPath != null && !covered(it.canonicalPath!!) }
+        return on.filter { a -> on.none { b -> b !== a && a.canonicalPath!!.startsWith(b.canonicalPath!! + "/") } }
+            .sumOf { effectiveKb(it) }
     }
 
+    /** Enabled custom paths to clean, re-checked and deduped, excluding ones covered by built-ins. */
+    private fun activeCustom(): List<CustomProbe> {
+        val ticked = loadPaths().filter { it.enabled }.map { it.path }.toSet()
+        val measured = customProbes.filter { it.inputPath in ticked && !it.blocked && !it.missing && it.canonicalPath != null && !covered(it.canonicalPath!!) }
+            .distinctBy { it.canonicalPath }
+        return measured.filter { a -> measured.none { b -> b !== a && a.canonicalPath!!.startsWith(b.canonicalPath!! + "/") } }
+    }
+
+    private fun cleanCustom(canonicalPath: String): Boolean {
+        val q = PathGuard.quote(canonicalPath)
+        val script = clearFunction + "if clear_path $q; then echo __OK__; else echo __FAIL__; fi"
+        return su(script).second.lineSequence().any { it.trim() == "__OK__" }
+    }
+
+    /** Measures sizes (background thread) and returns the UI update. */
     private fun measure(message: String, showTotal: Boolean = false): () -> Unit {
-        val custom = loadPaths().map { item -> item.path to (resolve(item.path)?.let { if (covered(it)) -2L else customSize(it) } ?: -1L) }
+        val custom = loadPaths().map { probeCustom(it) }
         val base = cacheTargets.sumOf { size(it) }
         val ticked = loadPaths().filter { it.enabled }.map { it.path }.toSet()
         val cacheKb = base + countedKb(custom, ticked)
@@ -528,7 +651,7 @@ class MainActivity : Activity() {
         return {
             baseKb = base
             foundText = format(cacheKb)
-            customSizes = custom
+            customProbes = custom
             showCustomSizes()
             total.removeCallbacks(showFound)
             if (showTotal) {
@@ -545,18 +668,53 @@ class MainActivity : Activity() {
         if (!hasRoot()) ({ status.text = "Root not found. Grant root access to use CacheSweep." }) else measure("Scan complete")
     }
 
-    private fun clean(chosen: List<Target>, isCache: Boolean) = task("Cleaning...", cleanColor) {
+    /** Deletes immediately, then rescans automatically. */
+    private fun clean(chosen: List<Target>) = task("Cleaning...", cleanColor) {
         if (!hasRoot()) return@task ({ status.text = "Root not found. Grant root access to use CacheSweep." })
+        val isCache = chosen == cacheTargets
         val custom = if (isCache) activeCustom() else emptyList()
-        fun used() = chosen.sumOf { size(it) } + custom.sumOf { customSize(it.second) }
+
+        fun used() = chosen.sumOf { size(it) } + custom.sumOf {
+            val q = PathGuard.quote(it.canonicalPath!!)
+            su(duKb + "du_kb $q").second.lineSequence().lastOrNull { l -> l.trim().isNotEmpty() }?.trim()?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+        }
+
         val before = used()
-        val failed = chosen.filter { t -> !t.paths.map { su("rm -rf $it/* $it/.[!.]* $it/..?*").first }.all { it } }
-            .map { it.name } + custom.filter { !cleanCustom(it.first) }.map { it.first }
-        val freed = maxOf(0L, before - used())
-        if (isCache) getPreferences(MODE_PRIVATE).edit().putLong("cacheFreedKb", lifetimeKb() + freed).apply()
+
+        val targetFailures = mutableListOf<String>()
+        for (t in chosen) {
+            val script = buildString {
+                append(clearFunction)
+                append("ok=1\n")
+                append("for p in ${t.paths.joinToString(" ")}; do\n")
+                append("  if [ -e \"\$p\" ] || [ -L \"\$p\" ]; then\n")
+                append("    clear_path \"\$p\" || ok=0\n")
+                append("  fi\n")
+                append("done\n")
+                append("if [ \"\$ok\" = \"1\" ]; then echo __OK__; else echo __FAIL__; fi\n")
+            }
+            val ok = su(script).second.lineSequence().any { it.trim() == "__OK__" }
+            if (!ok) targetFailures.add(t.name)
+        }
+
+        val customFailures = mutableListOf<String>()
+        for (probe in custom) {
+            val canonical = probe.canonicalPath ?: continue
+            if (!cleanCustom(canonical)) customFailures.add(probe.inputPath)
+        }
+
+        val after = used()
+        val freed = maxOf(0L, before - after)
+        if (isCache && freed > 0L) {
+            getPreferences(MODE_PRIVATE).edit().putLong("cacheFreedKb", lifetimeKb() + freed).apply()
+        }
+        val allFailed = targetFailures + customFailures.map { PathGuard.toDisplayPath(it) }
         runOnUiThread { status.text = "Re-scanning..."; ring.busyColor = scanColor }
-        measure(if (failed.isEmpty()) "Done! Freed ${format(freed)}"
-            else "Freed ${format(freed)}. Some failed: " + failed.joinToString(), isCache)
+        measure(
+            if (allFailed.isEmpty()) "Done! Freed ${format(freed)}"
+            else "Freed ${format(freed)}. Some failed: " + allFailed.joinToString(),
+            isCache,
+        )
     }
 
     private fun format(kb: Long) = if (kb >= 1048576) "%.2f GB".format(Locale.US, kb / 1048576.0) else if (kb >= 1024) "%.1f MB".format(Locale.US, kb / 1024.0) else "$kb KB"
